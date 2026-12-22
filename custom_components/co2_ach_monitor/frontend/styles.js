@@ -57,6 +57,8 @@ b, strong { font-weight: 500; }
 
 .alert { display: flex; align-items: center; gap: 12px; padding: 8px 16px; min-height: 48px; border-radius: 8px; background: color-mix(in srgb, var(--error-color) 12%, var(--co2-card)); }
 .alert > .ic { color: var(--error-color); }
+.alert.info { background: var(--co2-primary-tint); }
+.alert.info > .ic { color: var(--primary-color); }
 .alert > span { flex: 1; min-width: 0; overflow-wrap: anywhere; }
 
 .chart { position: relative; margin: 0 8px; user-select: none; -webkit-user-select: none; }
@@ -207,7 +209,10 @@ tr.off td { color: var(--disabled-text-color); }
 .sched td b { white-space: nowrap; }
 .who { display: grid; grid-template-columns: 1fr 28px; gap: 6px 4px; padding: 10px 0; font-size: 14px; color: var(--primary-text-color); }
 .who > span { line-height: 28px; }
-.who .two2 { grid-column: 1 / -1; display: grid; grid-template-columns: 1fr 78px; gap: 6px; }
+.who .two2 { grid-column: 1 / -1; display: grid; gap: 6px; }
+.profiles .two2 { grid-template-columns: 1fr 78px; }
+.more[aria-expanded=true] .ic { transform: rotate(180deg); }
+.help { padding: 0 16px 12px; font-size: 12px; line-height: 16px; max-width: 100ch; }
 .who .field { height: 36px; font-weight: 400; }
 .mini { width: 28px; height: 28px; border-radius: 50%; display: grid; place-items: center; color: var(--secondary-text-color); }
 .mini:hover { background: var(--co2-control-fill); }
@@ -227,6 +232,7 @@ tr.off td { color: var(--disabled-text-color); }
 .calc { display: grid; grid-template-columns: 300px minmax(0, 1fr); }
 .calc .in { padding: 0 16px 16px; display: grid; gap: 10px; align-content: start; border-right: 1px solid var(--divider-color); }
 .calc td { height: 72px; }
+.calc td.r { white-space: nowrap; }
 .in label { display: grid; grid-template-columns: 1fr 112px; align-items: center; }
 .in .field { height: 36px; }
 .in .out { display: flex; justify-content: space-between; padding-top: 4px; font-weight: 500; }
@@ -249,7 +255,8 @@ tr.off td { color: var(--disabled-text-color); }
 .slot-g { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
 .slot-g .src { margin-bottom: 2px; }
 .ppl { display: grid; gap: 8px; padding: 8px 12px 12px; }
-.ppl > div { display: grid; grid-template-columns: 1fr 104px 78px 32px; gap: 8px; align-items: center; }
+.ppl > div { display: grid; grid-template-columns: 1fr 78px 32px; gap: 8px; align-items: center; }
+.ppl.profiles > div { grid-template-columns: 1fr 104px 78px 32px; }
 .ppl .field { height: 36px; }
 
 .mobile .top { padding-left: 4px; padding-right: 4px; }
@@ -273,6 +280,9 @@ tr.off td { color: var(--disabled-text-color); }
 .mobile .legend { gap: 0 16px; }
 .mobile .lg { min-height: 32px; }
 .mobile .card-h h2 { font-size: 18px; }
+.mobile .more { padding: 0 4px; }
+.mobile .alert.info { flex-wrap: wrap; justify-content: flex-end; }
+.mobile .alert.info > span { flex-basis: calc(100% - 40px); }
 .mobile .chips { flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; }
 .mobile .chips .what { flex: none; }
 .mobile .formula { margin-left: 0; }

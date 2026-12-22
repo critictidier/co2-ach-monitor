@@ -2,6 +2,7 @@
 
 from heapq import merge
 from itertools import groupby
+from math import fsum
 from operator import itemgetter
 
 from .const import GATES
@@ -11,7 +12,35 @@ from .math_engine import (
     detect_decay_windows,
     fit_exponential_decay,
     time_mean,
+    time_mean_and_coverage,
 )
+
+
+def volume_info(config):
+    """Distinguish the sampled volume from the air volume being ventilated."""
+    rooms = config["rooms"]
+    total = fsum(room["volume_m3"] for room in rooms)
+    building = config.get("building_volume_m3")
+    return {
+        "building_volume_m3": building,
+        "room_volume_total_m3": total,
+        "effective_volume_m3": building if building is not None else total,
+        "partial_coverage_warning": building is None and len(rooms) == 1 and total < 50,
+    }
+
+
+def outdoor_baseline(points, start, end, fallback):
+    """Choose a baseline independently for each selection, day or wind spell."""
+    mean, covered = time_mean_and_coverage(points or [], start, end)
+    duration = end - start
+    use_sensor = mean is not None and covered >= duration / 4
+    return {
+        "baseline_ppm": mean if use_sensor else fallback,
+        "baseline_source": "outdoor_sensor" if use_sensor else "fallback",
+        "outdoor_coverage_pct": min(100.0, 100 * covered / duration)
+        if points is not None
+        else None,
+    }
 
 
 def _synchronized(series, factors=None):
@@ -43,7 +72,7 @@ def _synchronized(series, factors=None):
     return result
 
 
-def analyze(config, data, start, end, fit=None):
+def analyze(config, data, start, end, fit=None, subperiods=None):
     """Use elapsed hours internally and epoch milliseconds on the wire."""
     start_ms = round(start.timestamp() * 1000)
     duration = (end - start).total_seconds() / 3600
@@ -65,14 +94,16 @@ def analyze(config, data, start, end, fit=None):
     def mean(points):
         return time_mean(points, 0, duration)
 
-    outdoor = source("outdoor_co2_entity")
-    baseline = mean(outdoor) or config["baseline_ppm"]
+    outdoor = source("outdoor_co2_entity") if config.get("outdoor_co2_entity") else None
+    baseline_info = outdoor_baseline(outdoor, 0, duration, config["baseline_ppm"])
+    baseline = baseline_info["baseline_ppm"]
     wind = source("wind_speed_entity")
     rooms = config["rooms"]
-    volume = sum(r["volume_m3"] for r in rooms)
+    volumes = volume_info(config)
+    volume = volumes["effective_volume_m3"]
     traces = {r["id"]: data.get(r["co2_entity"], []) for r in rooms}
     traces["building"] = _synchronized(
-        list(traces.values()), [r["volume_m3"] / volume for r in rooms]
+        list(traces.values()), [r["volume_m3"] / volumes["room_volume_total_m3"] for r in rooms]
     )
 
     if fit is not None:
@@ -87,6 +118,19 @@ def analyze(config, data, start, end, fit=None):
         )
         result["fitted_curve"] = wire(result["fitted_curve"])
         return {**result, "avg_wind_speed": mean(wind)}
+
+    outdoor_wire = wire(outdoor) if outdoor is not None else None
+    if subperiods is not None:
+        # The client knows its local calendar and the selected wind spell boundaries.
+        end_ms = round(end.timestamp() * 1000)
+        baselines = []
+        for period in subperiods:
+            left, right = period["start_ms"], period["end_ms"]
+            if not start_ms <= left < right <= end_ms:
+                raise ValueError("Subperiods must lie within the requested interval")
+            info = outdoor_baseline(outdoor_wire, left, right, config["baseline_ppm"])
+            baselines.append({**period, **info})
+        baseline_info["subperiod_baselines"] = baselines
 
     def decay(room_id, group):
         ids = {r[k] for r in group for k in GATES if r.get(k)}
@@ -124,6 +168,7 @@ def analyze(config, data, start, end, fit=None):
     )
     average = calculate_average_ach(
         summaries,
+        building_volume_m3=volumes["building_volume_m3"],
         outdoor_co2_ppm=baseline,
         **{
             k: config[k]
@@ -150,10 +195,11 @@ def analyze(config, data, start, end, fit=None):
         "start_iso": start.isoformat(),
         "end_iso": end.isoformat(),
         "rooms": summaries,
-        "baseline_ppm": baseline,
+        **baseline_info,
+        **volumes,
         "total_volume_m3": volume,
         "weighted_co2": wire(traces["building"]),
-        "outdoor_co2": wire(outdoor),
+        "outdoor_co2": outdoor_wire or [],
         "wind_speed": wire(wind),
         "indoor_temp": wire(indoor),
         "outdoor_temp": wire(outside),

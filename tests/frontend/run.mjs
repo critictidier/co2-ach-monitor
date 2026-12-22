@@ -1,6 +1,6 @@
 /* Browser checks for the panel, card and editor.
  *
- *   node tests/frontend/run.mjs [--only text] [--shard 1/3] [--shots folder]
+ *   node tests/frontend/run.mjs [--only text] [--shard 1/3] [--shots folder [--scale 2] [--fonts folder]]
  *
  * server.py runs the integration's real request schemas, handlers and analysis over simulated
  * readings, so every payload is checked against the backend. PYTHON selects the interpreter.
@@ -8,7 +8,7 @@
 
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { mkdirSync } from "node:fs";
+import { mkdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
 import { Browser, sleep } from "./browser.mjs";
@@ -16,6 +16,11 @@ import { Browser, sleep } from "./browser.mjs";
 const option = (name) => (process.argv.includes(name) ? process.argv[process.argv.indexOf(name) + 1] : null);
 const only = option("--only");
 const shots = option("--shots");
+const scale = Number(option("--scale") || 1);
+// Home Assistant ships Roboto. Pass hass_frontend/static/fonts/roboto to match a real installation.
+const fonts = Object.entries(shots && option("--fonts") ? { 400: "Regular", 500: "Medium" } : {}).map(
+  ([weight, name]) => [weight, readFileSync(join(option("--fonts"), `Roboto-${name}.woff2`)).toString("base64")]
+);
 const [shard, shards] = (option("--shard") || "1/1").split("/").map(Number);
 const PARALLEL = Number(process.env.BROWSER_PARALLEL || (process.env.CI ? 1 : 3));
 const HOUR = 3600e3;
@@ -291,7 +296,7 @@ const openOccupants = async (h) => {
 
 check("occupants: presets, edits and apply send valid schedules", {}, async (page, h) => {
   await openOccupants(h);
-  assert.deepEqual((await h.texts(".kpi .v")).slice(0, 4), ["703L/day", "1057L/day", "1358L/day", "1000L/day"]);
+  assert.deepEqual((await h.texts(".kpi .v")).slice(0, 4), ["710L/day", "1060L/day", "1374L/day", "1000L/day"]);
   assert.match(await h.text(".scn[aria-pressed=true]"), /^Central/);
   assert.deepEqual(await page.eval(`[...q("[data-field=activity]").options].map((o) => o.value).sort()`), [
     "Away", "Cleaning", "Cooking", "Exercise", "Light activity", "Moderate activity", "Office tasks", "Play", "Sitting", "Sleeping", "Standing tasks",
@@ -303,7 +308,7 @@ check("occupants: presets, edits and apply send valid schedules", {}, async (pag
   assert.equal(calls.length, 1);
   exact(calls[0], SCHEDULE_KEYS);
   assert.equal(calls[0].save, false);
-  assert.match(await h.text(".total"), /1358 L\/day/);
+  assert.match(await h.text(".total"), /1374 L\/day/);
 
   await h.click("[data-act=add-person]");
   await h.click("[data-act=add-row]");
@@ -321,7 +326,7 @@ check("occupants: presets, edits and apply send valid schedules", {}, async (pag
   assert.equal(saves.length, 1);
   const [saved] = saves;
   exact(saved, SCHEDULE_KEYS);
-  assert.deepEqual(saved.occupants.at(-1), { gender: "female", age: 67 });
+  assert.deepEqual(saved.occupants.at(-1), { gender: "average", age: 67 });
   assert.deepEqual(saved.schedule.map((r) => r.start), ["00:00", "07:30", "08:30", "12:00", "13:00", "17:00", "18:00", "20:15", "22:00"]);
   saved.schedule.forEach((row) => {
     exact(row, ["start", "person_activities"]);
@@ -329,9 +334,70 @@ check("occupants: presets, edits and apply send valid schedules", {}, async (pag
   });
   assert.equal(saved.schedule[1].person_activities[4], "Exercise");
   const applied = await page.eval("harness.elements[0].config.daily_co2_liters");
-  assert.ok(applied > 1358);
+  assert.ok(applied > 1374);
   assert.match((await h.texts(".kpi"))[3], new RegExp(`${applied.toFixed(0)}L/dayMatches the schedule below`));
   assert.ok((await h.sent("get_series")).length >= 2, "results refresh after saving");
+});
+
+check("occupants: applying a schedule rescales both production limits", {}, async (page, h) => {
+  await openOccupants(h);
+  await h.click('.scn[data-id="high"]');
+  await h.settle();
+  // Hold the refresh after saving, so only the save response can supply the new limits.
+  await page.eval(`(() => { const p = harness.elements[0]; p._refresh = () => {}; })()`);
+  await h.click("[data-act=apply]");
+  await page.until(`text("[data-act=apply]") === "Applied"`, "the applied state");
+  const saved = await page.eval("harness.elements[0].config");
+  assert.equal(saved.daily_co2_liters.toFixed(0), "1374");
+  assert.deepEqual([saved.daily_co2_low_liters, saved.daily_co2_high_liters], [962, 1786]);
+  await h.click('[data-act=mode][data-id="average"]');
+  await h.settle();
+  const a = await page.eval("harness.elements[0].averageResult()");
+  assert.match(await h.text(".rng"), /962–1786 L\/day/);
+  assert.equal((await h.texts(".rng strong"))[0], `${a.production_ach_low.toFixed(2)} – ${a.production_ach_high.toFixed(2)}`);
+  near(a.production_ach_low / a.ach, 962 / saved.daily_co2_liters, 1e-9, "low bar");
+  near(a.production_ach_high / a.ach, 1786 / saved.daily_co2_liters, 1e-9, "high bar");
+});
+
+check("occupants: people show only an age until rate profiles are opened", {}, async (page, h) => {
+  await openOccupants(h);
+  assert.equal(await page.eval(`qa("[data-field=profile]").length`), 0);
+  assert.equal(await page.eval(`qa("[data-field=age]").length`), 4);
+  assert.match(await h.text(".sched .person"), /^Person 1 ?yr$/);
+  assert.doesNotMatch(await page.eval("root().querySelector('.root').textContent"), /male|\bsex\b|gender/i);
+  assert.equal(await page.eval(`q("[data-act=profiles]").getAttribute("aria-expanded")`), "false");
+  assert.match(await h.text("[data-act=profiles]"), /^Adjust CO₂ rate profile \(match OpenEnergyMonitor\)$/);
+  await h.click("[data-act=add-person]");
+  await h.settle();
+  assert.deepEqual((await h.sent("calculate_schedule")).at(-1).occupants.at(-1), { gender: "average", age: 30 });
+
+  await h.click("[data-act=profiles]");
+  await page.until(`qa("[data-field=profile]").length === 5`);
+  assert.deepEqual(await page.eval(`[...q("[data-field=profile]").options].map((o) => [o.value, o.text])`), [
+    ["average", "Average"], ["female", "Lower"], ["male", "Higher"],
+  ]);
+  const total = () => page.eval("harness.elements[0].schedule.preview.daily_co2_liters");
+  const pick = async (value) => {
+    await page.eval(`(() => { const s = q("[data-field=profile]"); s.value = "${value}"; s.dispatchEvent(new Event("change", { bubbles: true })); })()`);
+    await sleep(300);
+    await h.settle();
+    return total();
+  };
+  const average = await total();
+  const lower = await pick("female");
+  const higher = await pick("male");
+  assert.ok(lower < average && average < higher);
+  near((lower + higher) / 2, average, 1e-6, "average is the midpoint");
+  assert.equal((await h.sent("calculate_schedule")).at(-1).occupants[0].gender, "male");
+  await h.click("[data-act=profiles]");
+  await page.until(`!q("[data-field=profile]")`);
+  assert.match(await h.text("[data-act=profiles]"), /1 adjusted$/, "a closed section still reports changed profiles");
+});
+
+check("occupants: saved rate profiles open automatically", { scenario: "profiles" }, async (page, h) => {
+  await openOccupants(h);
+  assert.deepEqual(await page.eval(`qa("[data-field=profile]").map((s) => s.selectedOptions[0].text)`), ["Higher", "Lower"]);
+  assert.equal(await page.eval(`q("[data-act=profiles]").getAttribute("aria-expanded")`), "true");
 });
 
 check("occupants: invalid and out-of-range schedules cannot be applied", {}, async (page, h) => {
@@ -376,6 +442,71 @@ check("heat loss: scenarios follow the formula and the editable inputs", {}, asy
   assert.match(await h.text(".calc tbody tr:nth-child(3)"), /Your scenario2\.00 ACH124\.3 W\/K/);
 });
 
+/* ---------- Volume coverage and outdoor level ---------- */
+
+check("volume: whole-home volume drives the results and is labelled", { scenario: "whole-home" }, async (page, h) => {
+  assert.equal(await page.eval(`!!q(".alert.info")`), false);
+  await h.click('[data-act=mode][data-id="average"]');
+  await h.settle();
+  assert.equal((await h.texts(".kpi .v"))[0], "240m³");
+  assert.equal((await h.texts(".kpi-s"))[0], "240 m³ building · 185 m³ monitored");
+  assert.match(await h.text("[data-key^=a-]"), /Living room45 m³24\.3%/, "weights use the monitored volume");
+  await openOccupants(h);
+  assert.equal(await page.eval(`q('[data-field=heat][data-id="volume"]').value`), "240");
+  assert.match(await h.text(".calc .in"), /240 m³ building · 185 m³ monitored/);
+  const [ach, perDegree] = await page.eval(`[...q(".calc tbody tr:nth-child(2)").cells].slice(1, 3).map((c) => parseFloat(c.textContent))`);
+  near(perDegree, 0.336 * ach * 240, 0.45, "W/K");
+});
+
+check("volume: one small room explains its partial coverage", { scenario: "one-room" }, async (page, h) => {
+  for (const mode of ["average", "occupants"]) {
+    await h.click(`[data-act=mode][data-id="${mode}"]`);
+    await h.settle();
+    assert.match(await h.text(".alert.info"), /cover 45 m³ only.*enter Whole-home air volume in Settings/);
+  }
+  await h.click(".alert.info [data-act=settings]");
+  assert.equal((await page.until("harness.events.at(-1)")).path, "/config/integrations/integration/co2_ach_monitor");
+});
+
+check("volume: readers are sent to an administrator", { scenario: "one-room-reader" }, async (page, h) => {
+  assert.match(await h.text(".alert.info"), /ask an administrator to enter Whole-home air volume/);
+  assert.equal(await page.eval(`!!q("[data-act=settings]")`), false);
+});
+
+check("outdoor level: fallback without a sensor", {}, async (page, h) => {
+  assert.equal((await h.texts(".kpi-s"))[1], "Fallback 420 ppm · No outdoor sensor");
+  assert.equal(await page.eval(`!!q(".alert.info")`), false);
+});
+
+check("outdoor level: sensor coverage and a baseline per day and spell", { scenario: "outdoor" }, async (page, h) => {
+  assert.match((await h.texts(".kpi-s"))[1], /^4\d\d ppm · Outdoor sensor \((99|100)% coverage\)$/);
+  await h.click('[data-act=mode][data-id="average"]');
+  await h.settle();
+  const request = (await h.sent("get_series")).at(-1);
+  exact(request, ["type", "entry_id", "start_iso", "end_iso", "subperiods"]);
+  assert.equal(request.subperiods.length, 31);
+  assert.equal(request.subperiods[0].start_ms, Date.parse(request.start_iso));
+  assert.equal(request.subperiods.at(-1).end_ms, Date.parse(request.end_iso));
+  assert.match((await h.texts(".kpi-s"))[1], /^Weighted by room volume4\d\d ppm · Outdoor sensor/);
+  const { days, sent, spells, whole, volume } = await page.eval(`(() => { const d = harness.elements[0].average.data;
+    return { days: d.days.map((x) => x.baseline), sent: d.subperiod_baselines.map((x) => x.baseline_ppm), spells: d.spells, whole: d.baseline_ppm, volume: d.total_volume_m3 } })()`);
+  assert.deepEqual(days, sent, "days use the backend's own baselines");
+  assert.ok(spells.windy.baseline < whole - 5 && spells.calm.baseline > whole + 2, "spells differ from the whole period");
+  const rates = (await h.texts(".cmp dd")).filter((t) => t.endsWith("ACH"));
+  const ach = ({ ppm, baseline }) => 1000 / 24 / (volume * 1e-3 * (ppm - baseline));
+  assert.deepEqual(rates, [spells.calm, spells.windy].map((s) => `${ach(s).toFixed(2)} ACH`));
+});
+
+check("outdoor level: sparse readings fall back per period", { scenario: "outdoor-sparse" }, async (page, h) => {
+  assert.match((await h.texts(".kpi-s"))[1], /^4\d\d ppm · Outdoor sensor \(42% coverage\)$/, "three of seven days");
+  await h.click('[data-act=mode][data-id="average"]');
+  await h.settle();
+  assert.match((await h.texts(".kpi-s"))[1], /Fallback 420 ppm · Outdoor sensor too sparse \(10% coverage\)$/);
+  const days = await page.eval("harness.elements[0].average.data.days.map((d) => d.baseline)");
+  assert.equal(days[0], 420);
+  assert.ok(days.at(-2) > 420, "recent days use the sensor");
+});
+
 /* ---------- States ---------- */
 
 check("state: no wind sensor", { scenario: "no-wind" }, async (page, h) => {
@@ -402,7 +533,7 @@ check("state: non-administrators preview only", { scenario: "non-admin" }, async
   assert.equal(await page.eval(`!!q("[data-act=apply]")`), false);
   await h.click('.scn[data-id="low"]');
   await h.settle();
-  assert.match(await h.text(".total"), /703 L\/day/);
+  assert.match(await h.text(".total"), /710 L\/day/);
   assert.ok((await h.sent("calculate_schedule")).every((m) => m.save === false));
 });
 
@@ -627,7 +758,7 @@ check("editor: builds a configuration without YAML", { scenario: "buildings", qu
 for (const theme of ["light", "dark"])
   for (const [device, width] of [["desktop", 1184], ["mobile", 390]]) {
     const query = theme === "dark" ? "&dark=1" : "";
-    check(`screens: panel ${device} ${theme}`, { width, query }, async (page, h, shot) => {
+    check(`screens: panel ${device} ${theme}`, { scenario: "demo", width, height: 800, query }, async (page, h, shot) => {
       for (const mode of ["decay", "average", "occupants"]) {
         await h.click(`[data-act=mode][data-id="${mode}"]`);
         await h.settle();
@@ -638,7 +769,7 @@ for (const theme of ["light", "dark"])
         await shot(mode);
       }
     });
-    check(`screens: cards ${device} ${theme}`, { width: Math.min(width, 452), query: query + card({}, { layout: "expanded" }, { layout: "expanded", mode: "average" }) }, async (page, h, shot) => {
+    check(`screens: cards ${device} ${theme}`, { scenario: "demo", width, height: 480, query: query + card({}, { layout: "expanded" }, { layout: "expanded", mode: "average" }) }, async (page, h, shot) => {
       await page.until(`harness.elements.every((_, i) => q("#chart svg", i))`);
       assert.ok((await page.eval("document.documentElement.scrollWidth")) <= width);
       assert.doesNotMatch(await page.eval("harness.elements.map((e) => e.shadowRoot.querySelector('ha-card').textContent).join()"), /NaN|undefined|null/);
@@ -675,7 +806,11 @@ async function runOne({ name, options, run }, index) {
     const h = helpers(page);
     if (!raw) await h.settle();
     await run(page, h, async (label) => {
-      if (shots) await page.screenshot(join(shots, `${name}-${label}.png`.replace(/[^\w.-]+/g, "-")));
+      if (!shots) return;
+      for (const [weight, data] of fonts)
+        await page.eval(`(async () => { const f = new FontFace("Roboto", "url(data:font/woff2;base64,${data})", { weight: "${weight}" }); document.fonts.add(await f.load()); })()`);
+      if (fonts.length) await sleep(100);
+      await page.screenshot(join(shots, `${name}-${label}.png`.replace(/[^\w.-]+/g, "-")), scale);
     });
     const rejected = await page.eval(`harness.calls.filter((c) => c.error?.code === "invalid_format").map((c) => JSON.stringify(c))`);
     assert.deepEqual(rejected, [], "requests rejected by the backend schema");

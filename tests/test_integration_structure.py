@@ -39,7 +39,14 @@ def test_metadata():
     assert manifest["domain"] == DOMAIN
     assert manifest["codeowners"] == ["@critictidier"]
     assert manifest["documentation"] == "https://github.com/critictidier/co2-ach-monitor"
-    assert manifest["version"] == "0.1.0"
+    assert manifest["version"] == "0.2.0"
+    assert manifest["categories"] == ["sensors.air_quality", "climate.fans_ventilation"]
+    assert list(manifest) == ["domain", "name", *sorted(manifest.keys() - {"domain", "name"})]
+    license_text = (ROOT / "LICENSE").read_text()
+    assert "GNU GENERAL PUBLIC LICENSE" in license_text
+    assert "Version 3, 29 June 2007" in license_text
+    assert "END OF TERMS AND CONDITIONS" in license_text
+    assert license_text.endswith("<https://www.gnu.org/licenses/why-not-lgpl.html>.\n")
     assert manifest["iot_class"] == "calculated"
     assert manifest["config_flow"] is True
     assert manifest["requirements"] == []
@@ -54,7 +61,21 @@ def test_metadata():
 def test_translations_and_services():
     strings = json.loads((COMPONENT / "strings.json").read_text())
     assert strings == json.loads((COMPONENT / "translations" / "en.json").read_text())
-    assert set(strings["config"]["step"]["user"]["data"]) == {*DEFAULTS, *SOURCES, "name"}
+    setup = strings["config"]["step"]["user"]
+    options = strings["options"]["step"]["building"]
+    assert setup["data"] == options["data"]
+    assert setup["sections"] == options["sections"]
+    assert set(setup["data"]) == {"name", "daily_co2_liters", "building_volume_m3"}
+    fields = set(setup["data"])
+    for group in setup["sections"].values():
+        fields.update(group["data"])
+    assert fields == {*DEFAULTS, *SOURCES, "name"}
+    for flow in ("config", "options"):
+        for step in strings[flow]["step"].values():
+            for group in (step, *step.get("sections", {}).values()):
+                if "data" in group:
+                    assert group["data"].keys() == group["data_description"].keys()
+                    assert all(group["data_description"].values())
     assert set(strings["options"]["step"]["init"]["menu_options"]) == {
         "building",
         "room",
@@ -304,10 +325,13 @@ def test_schedule_persistence_and_permissions(runtime):
     }
     preview = runtime.request("calculate_schedule", **request)
     assert not preview["saved"]
+    assert not {"daily_co2_low_liters", "daily_co2_high_liters"}.intersection(preview)
     assert not runtime.entry.options
     result = runtime.request("calculate_schedule", save=True, **request)
     assert result["saved"]
     assert runtime.entry.options["daily_co2_liters"] == pytest.approx(427.68)
+    for key, expected in (("daily_co2_low_liters", 299), ("daily_co2_high_liters", 556)):
+        assert result[key] == runtime.entry.options[key] == expected
     assert runtime.request("get_config")["occupants"] == request["occupants"]
     runtime.coordinator.async_refresh.assert_awaited_once()
     runtime.user.is_admin = False
@@ -371,3 +395,158 @@ def test_chart_selection_includes_rounded_endpoint(runtime):
     runtime.raw[ROOM["co2_entity"]] = [state(0, 890), last]
     fit = runtime.request("fit_decay", **DATES)
     assert fit["ach"] == pytest.approx(0.3946250526437642)
+
+
+@pytest.mark.parametrize(
+    ("selection", "expected"),
+    [
+        ({}, "average"),
+        ({"gender": "unspecified"}, "average"),
+        ({"profile": "average"}, "average"),
+        ({"profile": "female"}, "female"),
+        ({"gender": "male", "profile": "female"}, "male"),
+    ],
+)
+def test_schedule_profile_aliases(runtime, selection, expected):
+    assert [p["gender"] for p in runtime.request("get_config")["occupants"]] == ["average"] * 4
+    result = runtime.request(
+        "calculate_schedule",
+        occupants=[{"age": 30, **selection}],
+        schedule=[{"start": "00:00", "person_activities": ["Sitting"]}],
+        save=True,
+    )
+    assert result["saved"]
+    canonical = [{"age": 30, "gender": expected}]
+    assert runtime.entry.options["occupants"] == canonical
+    assert runtime.request("get_config")["occupants"] == canonical
+    with pytest.raises(vol.Invalid):
+        runtime.request(
+            "calculate_schedule",
+            occupants=[{"age": 30, "profile": "invalid"}],
+            schedule=[{"start": "00:00", "person_activities": ["Away"]}],
+        )
+
+
+def test_number_update_preserves_custom_ratios_and_schedule(runtime):
+    runtime.entry.options.update(
+        daily_co2_low_liters=600,
+        daily_co2_high_liters=1200,
+        occupants=[{"age": 30, "gender": "female"}],
+    )
+    asyncio.run(runtime.coordinator.async_set_production(2000))
+    config = runtime.request("get_config")
+    assert (config["daily_co2_low_liters"], config["daily_co2_high_liters"]) == (1200, 2400)
+    assert config["occupants"] == [{"age": 30, "gender": "female"}]
+    runtime.coordinator.async_refresh.assert_awaited_once()
+
+
+@pytest.mark.parametrize(
+    ("room", "building", "warn"),
+    [(49.9, None, True), (50, None, False), (25, 25, False), (25, 260, False)],
+)
+def test_volume_diagnostics(runtime, room, building, warn):
+    runtime.entry.data["rooms"][0]["volume_m3"] = room
+    runtime.entry.options["building_volume_m3"] = building
+    series = runtime.request("get_series", **DATES)
+    for payload in (runtime.request("get_config"), series):
+        assert payload["room_volume_total_m3"] == room
+        assert payload["building_volume_m3"] == building
+        assert payload["effective_volume_m3"] == (building or room)
+        assert payload["partial_coverage_warning"] is warn
+    assert series["total_volume_m3"] == series["average"]["total_volume_m3"] == (building or room)
+
+
+def test_whole_home_volume_scales_ach_but_not_co2_or_airflow(runtime):
+    runtime.entry.data["rooms"] = [
+        {**ROOM, "volume_m3": 10},
+        {**ROOM, "id": "room2", "co2_entity": "sensor.hall", "volume_m3": 30},
+    ]
+    runtime.raw[ROOM["co2_entity"]] = [state(0, 1100)]
+    runtime.raw["sensor.hall"] = [state(0, 700)]
+    small = runtime.request("get_series", **DATES)
+    assert not small["partial_coverage_warning"]
+    runtime.entry.options["building_volume_m3"] = 200
+    large = runtime.request("get_series", **DATES)
+    assert (
+        large["weighted_co2"] == small["weighted_co2"] == [[round(START.timestamp() * 1000), 800]]
+    )
+    assert large["average"]["weighted_mean_co2_ppm"] == 800
+    for key in (
+        "ach",
+        "ach_low",
+        "ach_high",
+        "production_ach_low",
+        "production_ach_high",
+        "sensor_ach_low",
+        "sensor_ach_high",
+    ):
+        assert large["average"][key] == pytest.approx(small["average"][key] / 5)
+    assert large["heat_loss"]["watts"] == pytest.approx(small["heat_loss"]["watts"])
+    assert large["heat_loss"]["watts"] == pytest.approx(0.336 * large["average"]["ach"] * 200 * 23)
+
+
+def test_whole_home_heat_loss_from_decay(runtime):
+    runtime.entry.options.update(building_volume_m3=180, baseline_ppm=1000)
+    runtime.raw[ROOM["co2_entity"]] = [
+        state(i / 12, 420 + 550 * exp(-0.4 * i / 12)) for i in range(97)
+    ]
+    result = runtime.request("get_series", **DATES)
+    assert result["average"]["ach"] is None
+    assert result["decay_ach"] == pytest.approx(0.4)
+    assert result["heat_loss"]["w_per_k"] == pytest.approx(0.336 * 0.4 * 180)
+
+
+@pytest.mark.parametrize(
+    ("points", "coverage", "source", "baseline"),
+    [
+        ([], 0, "fallback", 410),
+        ([(7, 500)], 12.5, "fallback", 410),
+        ([(0, 500), (1, "unavailable"), (7.5, 520)], 18.75, "fallback", 410),
+        ([(6, 500)], 25, "outdoor_sensor", 500),
+        ([(0, 450), (1, "unavailable"), (7, 550)], 25, "outdoor_sensor", 500),
+        ([(0, 440), (2, 480)], 100, "outdoor_sensor", 470),
+    ],
+)
+def test_outdoor_coverage_and_manual_fit(runtime, points, coverage, source, baseline):
+    runtime.entry.options.update(outdoor_co2_entity="sensor.outdoor", baseline_ppm=410)
+    runtime.raw["sensor.outdoor"] = [state(*point) for point in points]
+    runtime.raw[ROOM["co2_entity"]] = [state(0, 1050), state(8, 700)]
+    data = runtime.request("get_series", **DATES)
+    assert data["outdoor_coverage_pct"] == coverage
+    assert data["baseline_source"] == source
+    assert data["baseline_ppm"] == data["average"]["outdoor_co2_ppm"] == baseline
+    assert runtime.request("fit_decay", **DATES)["fitted_baseline_ppm"] == baseline
+    assert runtime.request("fit_decay", baseline_ppm=399, **DATES)["fitted_baseline_ppm"] == 399
+
+
+def test_local_day_and_wind_spell_baselines(runtime):
+    start = round(START.timestamp() * 1000)
+    hour = 3600000
+    periods = [
+        {"start_ms": start + a * hour, "end_ms": start + b * hour}
+        for a, b in [(0, 23), (23, 47), (47, 71), (0, 47), (22, 26)]
+    ]
+    request = {**DATES, "end_iso": (START + timedelta(hours=71)).isoformat(), "subperiods": periods}
+    data = runtime.request("get_series", **request)
+    assert data["outdoor_coverage_pct"] is None and data["baseline_source"] == "fallback"
+    assert all(row["outdoor_coverage_pct"] is None for row in data["subperiod_baselines"])
+    runtime.entry.options.update(outdoor_co2_entity="sensor.outdoor", baseline_ppm=410)
+    runtime.raw["sensor.outdoor"] = [
+        state(0, 440),
+        state(23, 480),
+        state(47, "unavailable"),
+        state(70, 520),
+    ]
+    data = runtime.request("get_series", **request)
+    days = data["subperiod_baselines"]
+    assert [row["baseline_ppm"] for row in days] == pytest.approx(
+        [440, 480, 410, (440 * 23 + 480 * 24) / 47, 470]
+    )
+    assert days[2]["baseline_source"] == "fallback"
+    assert days[2]["outdoor_coverage_pct"] == pytest.approx(100 / 24)
+    assert data["baseline_ppm"] == pytest.approx((440 * 23 + 480 * 24 + 520) / 48)
+    runtime.raw["sensor.outdoor"] = [state(0, 450), state(8, "unavailable")]
+    data = runtime.request("get_series", **request)
+    assert data["baseline_source"] == "fallback"
+    assert data["subperiod_baselines"][0]["baseline_ppm"] == 450
+    assert runtime.request("get_series", **DATES, subperiods=periods) == "invalid_input"

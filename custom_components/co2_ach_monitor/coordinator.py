@@ -9,6 +9,7 @@ from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, Upda
 from homeassistant.util.unit_conversion import SpeedConverter, TemperatureConverter
 
 from .analysis import analyze
+from .co2_production import scaled_production_bounds
 from .const import DOMAIN, GATES, PRODUCTION_MAX, PRODUCTION_MIN, settings, source_ids
 
 _LOGGER = logging.getLogger(__name__)
@@ -115,7 +116,7 @@ class AnalysisCoordinator(DataUpdateCoordinator):
     def config(self):
         return settings(self.entry)
 
-    async def async_analyze(self, start=None, end=None, fit=None):
+    async def async_analyze(self, start=None, end=None, fit=None, subperiods=None):
         config = self.config
         end = end or datetime.now(UTC)
         start = start or end - timedelta(days=config["averaging_days"])
@@ -129,7 +130,9 @@ class AnalysisCoordinator(DataUpdateCoordinator):
         events = await get_instance(self.hass).async_add_executor_job(
             _read_history, self.hass, config, start, end
         )
-        result = await self.hass.async_add_executor_job(analyze, config, events, start, end, fit)
+        result = await self.hass.async_add_executor_job(
+            analyze, config, events, start, end, fit, subperiods
+        )
         if fit is None:
             result["entry_id"] = self.entry.entry_id
         return result
@@ -143,7 +146,10 @@ class AnalysisCoordinator(DataUpdateCoordinator):
     async def async_set_production(self, liters, **changes):
         if not PRODUCTION_MIN <= liters <= PRODUCTION_MAX:
             raise ValueError("Saved production must be between 100 and 5000 L/day")
+        bounds = scaled_production_bounds(self.config, liters)
         self.hass.config_entries.async_update_entry(
-            self.entry, options={**self.entry.options, **changes, "daily_co2_liters": liters}
+            self.entry,
+            options={**self.entry.options, **changes, **bounds, "daily_co2_liters": liters},
         )
         await self.async_refresh()
+        return bounds

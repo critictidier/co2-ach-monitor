@@ -178,12 +178,12 @@ class Page {
     await this.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
   }
 
-  async screenshot(path) {
+  async screenshot(path, scale = 1) {
     const height = await this.eval("Math.ceil(document.documentElement.scrollHeight)");
     const width = await this.eval("innerWidth");
     const { data } = await this.send("Page.captureScreenshot", {
       captureBeyondViewport: true,
-      clip: { x: 0, y: 0, width, height, scale: 1 },
+      clip: { x: 0, y: 0, width, height, scale },
     });
     writeFileSync(path, Buffer.from(data, "base64"));
   }

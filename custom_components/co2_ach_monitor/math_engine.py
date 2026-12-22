@@ -147,8 +147,15 @@ def fit_exponential_decay(
 
 def time_mean(series, start, end):
     """Mean of a step function over covered time, with None marking outages."""
+    return time_mean_and_coverage(series, start, end)[0]
+
+
+def time_mean_and_coverage(series, start, end):
+    """Return a time-weighted mean and the duration backed by valid states."""
     integral = duration = 0.0
-    for i, (t, value) in enumerate(series):
+    first = max(0, bisect_right(series, start, key=lambda point: point[0]) - 1)
+    for i in range(first, len(series)):
+        t, value = series[i]
         if t >= end:
             break
         if value is None:
@@ -158,7 +165,7 @@ def time_mean(series, start, end):
         if dt > 0:
             integral += value * dt
             duration += dt
-    return integral / duration if duration else None
+    return (integral / duration if duration else None), duration
 
 
 def _blocked(series, times):
@@ -270,6 +277,7 @@ def calculate_average_ach(
     daily_co2_low_liters=700.0,
     daily_co2_high_liters=1300.0,
     ppm_uncertainty=100.0,
+    building_volume_m3=None,
 ):
     """Volume-weighted mass balance. Null denotes an undefined positive rate."""
     rooms = list(rooms)
@@ -281,10 +289,13 @@ def calculate_average_ach(
         or daily_co2_low_liters > daily_co2_high_liters
     ):
         raise ValueError("Invalid production, outdoor concentration or uncertainty")
-    volume = fsum(r["volume_m3"] for r in rooms)
+    room_volume = fsum(r["volume_m3"] for r in rooms)
+    volume = building_volume_m3 if building_volume_m3 is not None else room_volume
+    if not isfinite(volume) or volume < room_volume:
+        raise ValueError("Building volume must cover all monitored rooms")
     mean = None
     if all(r["mean_co2_ppm"] is not None and isfinite(r["mean_co2_ppm"]) for r in rooms):
-        mean = fsum(r["mean_co2_ppm"] * r["volume_m3"] for r in rooms) / volume
+        mean = fsum(r["mean_co2_ppm"] * r["volume_m3"] for r in rooms) / room_volume
 
     def rate(liters, shift=0):
         if mean is None or (excess := mean + shift - outdoor_co2_ppm) <= 0:

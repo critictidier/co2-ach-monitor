@@ -1,0 +1,284 @@
+# User guide
+
+[README](../README.md) · [Understanding your results](understanding-results.md) · [Setup guide](setup.md)
+
+- [What is saved and what is only a preview](#what-is-saved-and-what-is-only-a-preview)
+- [Panel basics](#panel-basics)
+- [Decay](#decay)
+- [Average](#average)
+- [Occupants & Heat Loss](#occupants--heat-loss)
+- [Dashboard card](#dashboard-card)
+- [Entities](#entities)
+- [Actions](#actions)
+
+## What is saved and what is only a preview
+
+You can experiment freely in the panel. **`Refine`, edits to L/day in the Average view and edits in the Heat Loss table never change your Home Assistant sensors.**
+
+| Action | Result |
+| --- | --- |
+| Drag a window, type times or choose a detected window | Preview only |
+| **Refine** a room | Preview only |
+| Hide a room, change the date range or switch off the wind lane | Preview only |
+| Edit **Daily CO₂ production** in the Average view | Preview only |
+| Choose Low, Central or High, or edit people and activities | Preview only until you apply it |
+| **Apply to integration** | **Saved.** Stores the schedule and daily total, rescales the low and high estimates and updates the sensors |
+| Edit volume, temperatures or storm rate in the Heat Loss table | Preview only |
+| Change `number.<building>_daily_co2_production` | **Saved.** Also rescales the low and high estimates |
+| Edit settings under **Configure** | **Saved** after you choose **Save changes** |
+| Edit a dashboard card | **Saved** in that dashboard only. It never affects sensors |
+| Run `co2_ach_monitor.analyze_decay` | Returns a result and saves nothing |
+
+Previews disappear when you reload the page. Only administrators can apply a schedule or change settings. Other users can try out schedules, but they see a sample household instead of your saved one.
+
+## Panel basics
+
+Open **CO2 ACH Monitor** in the sidebar.
+
+| Control | What it does |
+| --- | --- |
+| **Decay**, **Average**, **Occupants & Heat Loss** | Switch between the three views. |
+| ‹ and › | Move to the earlier or later period. |
+| **24h**, **7d**, **30d**, **Custom** | Set the length of the period. Custom shows two date fields. |
+| Refresh | Loads the latest readings into the panel. |
+| Cogwheel | Opens the integration page, where you select **Configure**. Administrators only. |
+| Building list | Appears when you have more than one building. |
+
+Colours, dark mode, number format, time format and time zone follow your Home Assistant profile.
+
+**A blue notice about coverage** appears when the building has one room under 50 m³ and no whole-home volume. Average ACH and building heat loss then describe that room only. If the sensor stands for the whole home, enter **Whole-home air volume** in Settings.
+
+## Decay
+
+Use this view to measure how fast CO₂ falls after people leave.
+
+<picture><source media="(prefers-color-scheme: dark)" srcset="screenshots/panel-decay-desktop-dark.png"><img alt="Decay view with tiles, CO₂ chart, detected windows and a table of rooms" src="screenshots/panel-decay-desktop-light.png"></picture>
+
+The panel opens with the latest detected window already fitted.
+
+### Tiles
+
+| Tile | Shows |
+| --- | --- |
+| **Decay air change rate** | The median ACH of all visible rooms with a usable fit. |
+| **Fitted baseline** | The median level that the curves approach. The line below shows the outdoor level and its source: `Outdoor sensor (98% coverage)` or `Fallback 420 ppm`. |
+| **Fit quality** | The median R² with a Good, Fair or Poor label. |
+| **Ventilation heat loss** | W/K, then watts at the measured mean ΔT if you have both temperature sensors, and at the design ΔT. It uses the whole-home volume if you set one. |
+
+### Chart
+
+- **Hover or tap** to read every room at one moment.
+- **Drag across the chart** to select a window. **Drag a handle** to move one end.
+- **Type exact times** in the two **Window** fields. A window must be at least 25 minutes long, and 3 to 8 hours works best.
+- **Select a room name** above the chart to hide or show it. Hidden rooms are left out of the medians.
+- **Wind speed** switches the lane below the chart on or off.
+- **The dashed line** is the fitted curve for the highlighted room. Its equation appears under the chart, with `t` in hours.
+
+A gap in a line means that readings are missing. Gaps are never filled in.
+
+### Detected decay windows
+
+Each button shows a date, ACH and mean wind speed, such as `Jan 31 · 0.53 ACH · 3 m/s`. Select one to open that window and fit every room.
+
+These are whole-building values from the volume-weighted average of all rooms. They can differ slightly from the median in the tile.
+
+### Decay by room and Refine
+
+Select a row to show its curve on the chart.
+
+When you drag or type a window, the panel runs a quick fit that keeps the baseline at the outdoor level. If that does not work, it tries a free baseline once. **Refine** always searches for the baseline that matches the readings best. Use it when the curve levels off above the outdoor level or R² is low. Detected windows are already refined.
+
+Check the fitted baseline after refining. If it is far above the outdoor level, CO₂ was probably still entering the room, and the rate is less reliable.
+
+A room without a usable fit shows the reason:
+
+| Message | Meaning |
+| --- | --- |
+| `Window too short` | Shorter than **Minimum decay duration**. |
+| `Drop under 120 ppm` | The fall is smaller than **Minimum CO₂ drop**. |
+| `Rising, room occupied` | CO₂ increased during the window. |
+| `Sensor unavailable` | Readings are missing. |
+| `No clean decay` | The fall does not follow a decay curve. |
+
+## Average
+
+Use this view for the typical rate over days or weeks.
+
+<picture><source media="(prefers-color-scheme: dark)" srcset="screenshots/panel-average-desktop-dark.png"><img alt="Average view with sensitivity ranges, daily CO₂ chart, room weights and the effect of wind" src="screenshots/panel-average-desktop-light.png"></picture>
+
+### Tiles
+
+| Tile | Shows |
+| --- | --- |
+| **Total volume** | The air volume used for the calculation. With a whole-home volume, the line below shows both figures, such as `240 m³ building · 185 m³ monitored`. |
+| **Mean CO₂** | The mean of all rooms, weighted by room volume, with the outdoor level and its source. |
+| **Average air change rate** | The central ACH and two ranges. |
+| **Daily CO₂ production** | The L/day used here. |
+
+### The two sensitivity bars
+
+- **Top bar:** the rate if production was at your low or high estimate.
+- **Bottom bar:** the rate if the CO₂ readings were off by your sensor uncertainty.
+
+The black mark is the central rate. Each bar changes one input on its own. If both are wrong at the same time, the true rate can lie outside either bar.
+
+### Try a different daily production
+
+Edit **L/day** to see the effect on ACH, both bars and the wind comparison. **This is a preview only.** To save a value, choose **Work it out from occupants**, enter your schedule and apply it.
+
+### Average by room
+
+**Weight** is each room's share of the monitored volume. A 45 m³ living room counts for more than a 20 m³ office. Hiding a room here changes the chart only, not the mean.
+
+### Effect of wind
+
+This card needs a wind sensor. It compares the calmest and windiest groups of consecutive days. The groups are four days long when about three weeks of complete data are available, and shorter otherwise. Each day and group uses its own outdoor level.
+
+The scatter chart shows one dot per day. A clear upward slope means that wind drives much of your air leakage. Mean CO₂ also depends on who was at home, so a holiday can look like a windy day.
+
+From 14 days upward, the main chart shows daily means.
+
+## Occupants & Heat Loss
+
+<picture><source media="(prefers-color-scheme: dark)" srcset="screenshots/panel-occupants-desktop-dark.png"><img alt="Schedule for two people with their ages and activities, and three heat loss scenarios" src="screenshots/panel-occupants-desktop-light.png"></picture>
+
+### Enter your household
+
+1. Choose the closest starting point: **Low** (everyone out all day), **Central** (out for the morning) or **High** (everyone home all day). This replaces the times and activities below and keeps your people.
+2. Set the **age** of each person. Use **Add person** for up to six people and × to remove one.
+3. Adjust the **start times** and **activities**. Each row lasts until the next one. The first row always starts at midnight. Choose **Away** when someone is out.
+4. Check the total at the bottom. It also shows the ACH this would give at your current mean CO₂.
+5. Choose **Apply to integration**.
+
+Describe a typical day averaged over the week. If weekends differ, use a total between the two.
+
+Applying the schedule updates the daily total, both production limits and all sensors. If the button is disabled, look for repeated start times or a total outside 100 to 5000 L/day. **Applied** means that nothing has changed since the last save.
+
+### Adjust the CO₂ rate profile (optional)
+
+People are described by age only, and everyone uses the **Average** profile. This is accurate enough for almost all homes.
+
+To reproduce a result from the OpenEnergyMonitor calculator exactly, open **Adjust CO₂ rate profile (match OpenEnergyMonitor)**. On a phone the button reads **Adjust CO₂ rates**. Each person then has a second list:
+
+| Profile | Uses |
+| --- | --- |
+| **Average** | The midpoint of the two published rates. This is the default. |
+| **Lower** | The published female rate, which is the lower of the two. |
+| **Higher** | The published male rate, which is the higher of the two. |
+
+The lists open automatically if your saved schedule already uses Lower or Higher. Closing them does not reset anyone. The button then shows how many people are adjusted.
+
+### Ventilation heat loss
+
+The table compares three scenarios:
+
+| Scenario | Air change rate |
+| --- | --- |
+| **Decay** | The rate from the Decay view. |
+| **Average** | The rate from the Average view. |
+| **Windy storm** | The rate from your windiest days, or twice the average without wind data. |
+
+Edit **Volume**, **Indoor**, **Outdoor**, **Design ΔT** or **Storm rate** to test other conditions. The indoor and outdoor fields appear only when both temperature sensors have readings.
+
+**These edits never change your settings or sensors.** They last until you reload the page.
+
+If you have MVHR, the watts shown are too high. See [Heat-recovery ventilation](understanding-results.md#heat-recovery-ventilation-mvhr).
+
+## Dashboard card
+
+<picture><source media="(prefers-color-scheme: dark)" srcset="screenshots/cards-desktop-dark.png"><img alt="Compact card, expanded card in Decay mode and expanded card in Average mode" src="screenshots/cards-desktop-light.png"></picture>
+
+Edit a dashboard, choose **Add card** and search for **CO2 ACH Monitor**. The card is registered automatically, so you do not need to add a resource.
+
+| Layout | Shows |
+| --- | --- |
+| **Compact** | Decay and Average ACH, heat loss, fit quality and a small decay curve. |
+| **Expanded, with chart** | The same figures with a larger chart and a switch between Decay and Average. |
+
+Heat loss follows the selected mode. If there is no decay window, it uses the Average rate and says **from average**. The card covers your **Averaging period** and reloads every 15 minutes. **Open full analysis** opens the panel.
+
+### Card options
+
+The visual editor covers every option. The YAML form is:
+
+```yaml
+type: custom:co2-ach-card
+layout: expanded
+mode: average
+title: Ventilation
+design_delta_t: 20
+```
+
+| Editor field | YAML key | Values |
+| --- | --- | --- |
+| **Layout** | `layout` | `compact` (default) or `expanded` |
+| **Mode shown first** | `mode` | `decay` (default) or `average`. Expanded layout only |
+| **Building** | `entry_id` | The first available building by default. The editor fills in the ID for you |
+| **Title** | `title` | Any text. The default is `CO2 ACH Monitor`, or the building name if you have several |
+| **Design ΔT (K)** | `design_delta_t` | A positive number. The default is the building's own setting |
+
+## Entities
+
+The names below assume a building called **Home** and a room called **Living room**. Entities update every 15 minutes and cover the **Averaging period**.
+
+| Entity | Unit | Meaning |
+| --- | --- | --- |
+| `sensor.home_decay_ach` | 1/h | Median of all detected whole-building decay windows |
+| `sensor.home_average_ach` | 1/h | Average ACH, with its ranges as attributes |
+| `sensor.home_weighted_mean_co2` | ppm | Mean CO₂ weighted by room volume |
+| `sensor.home_ventilation_heat_loss_coefficient` | W/K | 0.336 × ACH × volume |
+| `sensor.home_ventilation_heat_loss` | W | Heat loss at the measured mean ΔT, or at the design ΔT without both temperatures |
+| `number.home_daily_co2_production` | L/day | Editable daily production, from 100 to 5000 |
+| `sensor.home_living_room_decay_ach` | 1/h | Median of the detected decay windows in this room |
+| `sensor.home_living_room_mean_co2` | ppm | Mean CO₂ in this room |
+
+Both heat-loss sensors use Average ACH. They use Decay ACH only if no average is available.
+
+Useful attributes:
+
+| Attribute | Found on | Meaning |
+| --- | --- | --- |
+| `baseline_ppm`, `baseline_source`, `outdoor_coverage_pct` | All sensors | The outdoor level, whether it came from `outdoor_sensor` or `fallback`, and the sensor's coverage |
+| `effective_volume_m3`, `building_volume_m3`, `room_volume_total_m3` | All sensors | The volume used, your whole-home setting and the sum of the rooms |
+| `partial_coverage_warning` | All sensors | `true` when one small room may be standing in for a whole home |
+| `window_count`, `latest_window` | Decay sensors | The number of detected windows and details of the latest one |
+| `production_ach_low`, `production_ach_high` | Average sensors | The range from your production estimates |
+| `sensor_ach_low`, `sensor_ach_high` | Average sensors | The range from sensor uncertainty |
+| `ach_low`, `ach_high` | Average sensors | Both uncertainties combined |
+| `design_watts` | Heat-loss sensors | Heat loss at the design ΔT |
+
+The numbers average several days, so they change slowly. Use them for trends and seasonal comparisons. To switch a fan on, use the live reading from your CO₂ sensor instead.
+
+## Actions
+
+Run these from **Developer tools → Actions**, or in scripts and automations. They require administrator access. `entry_id` is optional and defaults to the first building.
+
+### `co2_ach_monitor.refresh_analysis`
+
+Recalculates all sensors now instead of waiting up to 15 minutes.
+
+```yaml
+action: co2_ach_monitor.refresh_analysis
+```
+
+### `co2_ach_monitor.analyze_decay`
+
+Fits a decay curve to a period you choose and returns the result. It saves nothing.
+
+```yaml
+action: co2_ach_monitor.analyze_decay
+data:
+  start_iso: "2026-01-31T08:00:00+00:00"
+  end_iso: "2026-01-31T16:00:00+00:00"
+  refine: true
+response_variable: decay
+```
+
+| Field | Required | Meaning |
+| --- | --- | --- |
+| `start_iso`, `end_iso` | Yes | Date and time with a UTC offset |
+| `room_id` | No | A room's ID, found in the `room_id` attribute of its sensors. The whole building is used by default |
+| `baseline_ppm` | No | An outdoor level for this fit only |
+| `refine` | No | Also fit the baseline. The default is `false` |
+
+The response includes `ach`, `fitted_baseline_ppm`, `r_squared` and the fitted curve. All fields are described in the [API contract](api-contract.md).

@@ -11,6 +11,7 @@ export const MIN_WINDOW_MS = 25 * MINUTE;
 export const CO2_GAP_MS = 2 * HOUR;
 export const WIND_GAP_MS = 6 * HOUR;
 const HEAT_FACTOR = 0.336;
+const MAX_SUBPERIODS = 400;
 const USABLE_R2 = 0.8;
 
 export const isNum = (v) => typeof v === "number" && Number.isFinite(v);
@@ -27,8 +28,15 @@ export const callApi = (hass, command, entryId, fields = {}) =>
 
 export const iso = (ms) => new Date(ms).toISOString();
 
-export const getSeries = (hass, entryId, start, end) =>
-  callApi(hass, "get_series", entryId, { start_iso: iso(start), end_iso: iso(end) });
+/** Optional `days` ([start, end] pairs) ask for a separate outdoor baseline per day. */
+export const getSeries = (hass, entryId, start, end, days) =>
+  callApi(hass, "get_series", entryId, {
+    start_iso: iso(start),
+    end_iso: iso(end),
+    ...(days
+      ? { subperiods: days.slice(0, MAX_SUBPERIODS).map(([start_ms, end_ms]) => ({ start_ms, end_ms })) }
+      : {}),
+  });
 
 export function errorText(err) {
   const text = {
@@ -309,6 +317,17 @@ export const heatLoss = (ach, volume, deltaT = 1) =>
 export function averageAch(litersPerDay, volume, ppm, outdoorPpm) {
   if (![litersPerDay, volume, ppm, outdoorPpm].every(isNum) || ppm <= outdoorPpm) return null;
   return litersPerDay / 24 / (volume * 1e-3 * (ppm - outdoorPpm));
+}
+
+/**
+ * Outdoor level for one day or wind spell. The backend answers for the requested days. Spells,
+ * and days that moved with the time zone, apply the same 25% coverage rule to the loaded series.
+ */
+export function periodBaseline(series, start, end, fallback) {
+  const known = series.subperiod_baselines?.find((p) => p.start_ms === start && p.end_ms === end);
+  if (known) return known.baseline_ppm;
+  const { mean, covered } = timeMean(series.outdoor_co2, start, end);
+  return mean !== null && covered >= (end - start) / 4 ? mean : fallback;
 }
 
 /** Measured temperatures are usable only when both sensors have readings. */

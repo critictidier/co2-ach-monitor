@@ -2,7 +2,9 @@
 
 import re
 from bisect import bisect_right
-from math import fsum, isfinite
+from math import ceil, floor, fsum, isfinite
+
+from .const import PRODUCTION_MAX
 
 # Source: https://github.com/openenergymonitor/tools/tree/main/www/tools/co2_sim
 ACTIVITY_MET = {
@@ -53,12 +55,12 @@ RATES = {
         (25, 30, 35, 40, 50, 75, 101),
     ),
 }
-DEFAULT_OCCUPANTS = [
-    {"gender": "male", "age": 38},
-    {"gender": "female", "age": 38},
-    {"gender": "female", "age": 4},
-    {"gender": "male", "age": 0},
-]
+RATES["average"] = tuple(
+    tuple((m + f) / 2 for m, f in zip(male, female, strict=True))
+    for male, female in zip(RATES["male"], RATES["female"], strict=True)
+)
+PROFILES = (*RATES, "unspecified")
+DEFAULT_OCCUPANTS = [{"gender": "average", "age": age} for age in (38, 38, 4, 0)]
 DEFAULT_SCHEDULE = [
     {"start": "00:00", "person_activities": ["Sleeping", "Sleeping", "Sleeping", "Sleeping"]},
     {"start": "07:30", "person_activities": ["Standing tasks", "Standing tasks", "Play", "Play"]},
@@ -71,10 +73,29 @@ DEFAULT_SCHEDULE = [
 ]
 
 
+def normalize_occupant(person):
+    """Persist just the canonical profile and age, including legacy profiles."""
+    gender = person.get("gender", person.get("profile", "average"))
+    return {"age": person["age"], "gender": "average" if gender == "unspecified" else gender}
+
+
+def scaled_production_bounds(config, liters):
+    """Keep the previous relative uncertainty around an unrounded daily total."""
+    old = config["daily_co2_liters"]
+    low, high = config["daily_co2_low_liters"], config["daily_co2_high_liters"]
+    ratios = (low / old, high / old) if old > 0 and low <= old <= high else (0.7, 1.3)
+    return {
+        "daily_co2_low_liters": max(0, min(floor(liters), round(liters * ratios[0]))),
+        "daily_co2_high_liters": min(PRODUCTION_MAX, max(ceil(liters), round(liters * ratios[1]))),
+    }
+
+
 def calculate_co2_rate(age, gender, activity, *, interpolate_age=False):
     """Return L/s. Default to the age band used by the reference simulator."""
     if not isinstance(age, (int, float)) or isinstance(age, bool) or not isfinite(age) or age < 0:
         raise ValueError("Age must be a finite, nonnegative number")
+    if gender == "unspecified":
+        gender = "average"
     if gender not in RATES or activity not in ACTIVITY_MET:
         raise ValueError("Unknown gender or activity")
     met = ACTIVITY_MET[activity]
@@ -99,6 +120,7 @@ def calculate_schedule(occupants, schedule, *, interpolate_age=False):
     """Integrate a full civil day in minutes, without rounding intermediate rates."""
     if not occupants or not schedule:
         raise ValueError("Provide at least one occupant and one interval")
+    occupants = [normalize_occupant(person) for person in occupants]
     times = []
     for row in schedule:
         start = row["start"]

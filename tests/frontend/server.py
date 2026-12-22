@@ -53,17 +53,35 @@ _stub(
 api = import_module("custom_components.co2_ach_monitor.websocket_api")
 analyze = import_module("custom_components.co2_ach_monitor.analysis").analyze
 const = import_module("custom_components.co2_ach_monitor.const")
+production = import_module("custom_components.co2_ach_monitor.co2_production")
+scaled_production_bounds = production.scaled_production_bounds
 api.register_commands(None)
 
 # name, volume, outdoor-level offset, (from hour, to hour, ppm per hour) while people are home
 ROOMS = (
-    ("Living room", 45, 8, ((16.5, 23, 260), (7, 8.5, 140))),
-    ("Kitchen", 32, 4, ((16.5, 20, 420), (7, 8.5, 260))),
-    ("Dining room", 28, 11, ((17.5, 21, 330), (7, 8.5, 180))),
+    ("Living room", 45, 8, ((16.5, 23, 260), (7, 8, 220))),
+    ("Kitchen", 32, 4, ((16.5, 20, 420), (7, 8, 380))),
+    ("Dining room", 28, 11, ((17.5, 21, 330), (7, 8, 280))),
     ("Main bedroom", 34, 12, ((22.5, 24, 420), (0, 8, 420))),
     ("Bedroom 2", 26, 12, ((20.5, 24, 330), (0, 8, 330))),
     ("Home office", 20, 10, ((10, 16, 25),)),
 )
+
+
+# Two people whose schedule releases about as much CO2 as the simulated rooms receive.
+# The documentation screenshots use this household.
+DEMO_PEOPLE = [{"gender": "average", "age": 38}, {"gender": "average", "age": 36}]
+DEMO_SCHEDULE = [
+    {"start": start, "person_activities": activities}
+    for start, activities in (
+        ("00:00", ["Sleeping", "Sleeping"]),
+        ("07:00", ["Standing tasks", "Standing tasks"]),
+        ("08:00", ["Away", "Away"]),
+        ("16:30", ["Sitting", "Cooking"]),
+        ("18:00", ["Sitting", "Sitting"]),
+        ("22:30", ["Sleeping", "Sleeping"]),
+    )
+]
 
 
 def _wind(day, hour):
@@ -77,7 +95,7 @@ def _history():
     start = NOW - timedelta(days=HISTORY_DAYS)
     first_hour = start.hour
     data = {f"sensor.room{i}_co2": [] for i in range(len(ROOMS))}
-    data |= {"sensor.wind": [], "sensor.indoor": [], "sensor.outdoor": []}
+    data |= {f"sensor.{name}": [] for name in ("wind", "indoor", "outdoor", "outdoor_co2")}
     levels = [600.0] * len(ROOMS)
     for n in range(int(HISTORY_DAYS * 24 / STEP) + 1):
         t = n * STEP
@@ -95,6 +113,8 @@ def _history():
             data["sensor.wind"].append((t, wind))
             data["sensor.indoor"].append((t, round(20.5 + math.sin(clock / 4), 2)))
             data["sensor.outdoor"].append((t, round(6.5 + 3 * math.sin(clock / 24), 2)))
+            # Calm air collects a little more CO2 near the ground than windy weather.
+            data["sensor.outdoor_co2"].append((t, round(436 - 2 * wind + math.sin(clock / 5), 1)))
     return data
 
 
@@ -141,24 +161,26 @@ class Coordinator:
     async def _run(self, func, *args):
         return func(*args)
 
-    async def async_analyze(self, start=None, end=None, fit=None):
+    async def async_analyze(self, start=None, end=None, fit=None, subperiods=None):
         end = end or NOW
         start = start or end - timedelta(days=self.config["averaging_days"])
         if start >= end:
             raise ValueError("Start must be before end")
         # The clock is fixed, so pages repeat the same requests. Analyse each one once.
-        key = json.dumps([self.scenario, self.config, str(start), str(end), fit], sort_keys=True)
+        key = json.dumps(
+            [self.scenario, self.config, str(start), str(end), fit, subperiods], sort_keys=True
+        )
         with LOCK:
             if key not in ANALYSES:
                 try:
-                    ANALYSES[key] = self._analyze(start, end, fit)
+                    ANALYSES[key] = self._analyze(start, end, fit, subperiods)
                 except ValueError as err:
                     ANALYSES[key] = err
         if isinstance(ANALYSES[key], ValueError):
             raise ANALYSES[key]
         return deepcopy(ANALYSES[key])
 
-    def _analyze(self, start, end, fit):
+    def _analyze(self, start, end, fit, subperiods):
         shift = (start - (NOW - timedelta(days=HISTORY_DAYS))).total_seconds() / 3600
         length = (end - start).total_seconds() / 3600
         events = {}
@@ -167,7 +189,7 @@ class Coordinator:
             last = bisect_right(points, shift + length + 1e-9, key=lambda p: p[0])
             before = [(0, v) for _, v in points[max(0, first - 1) : first]]
             events[key] = before + [(t - shift, v) for t, v in points[first:last]]
-        result = analyze(self.config, events, start, end, fit)
+        result = analyze(self.config, events, start, end, fit, subperiods)
         if fit is None:
             result["entry_id"] = self.entry.entry_id
         return result
@@ -175,7 +197,9 @@ class Coordinator:
     async def async_set_production(self, liters, **changes):
         if not const.PRODUCTION_MIN <= liters <= const.PRODUCTION_MAX:
             raise ValueError("Saved production must be between 100 and 5000 L/day")
-        self.config = {**self.config, **changes, "daily_co2_liters": liters}
+        bounds = scaled_production_bounds(self.config, liters)
+        self.config = {**self.config, **changes, **bounds, "daily_co2_liters": liters}
+        return bounds
 
 
 def _session(scenario):
@@ -196,9 +220,34 @@ def _session(scenario):
         data["sensor.room1_co2"] = [
             p for p in data["sensor.room1_co2"] if not cut - 25 < p[0] < cut - 20
         ]
+    elif scenario in ("outdoor", "whole-home"):
+        changes = {"outdoor_co2_entity": "sensor.outdoor_co2"}
+        if scenario == "whole-home":
+            changes["building_volume_m3"] = 240
+    elif scenario == "demo":
+        liters = production.calculate_schedule(DEMO_PEOPLE, DEMO_SCHEDULE)["daily_co2_liters"]
+        changes = {
+            "outdoor_co2_entity": "sensor.outdoor_co2",
+            "occupants": DEMO_PEOPLE,
+            "schedule": DEMO_SCHEDULE,
+            **scaled_production_bounds(const.DEFAULTS, liters),
+            "daily_co2_liters": liters,
+        }
+    elif scenario == "outdoor-sparse":
+        # Only the last three days have outdoor readings.
+        changes = {"outdoor_co2_entity": "sensor.outdoor_co2"}
+        first = (HISTORY_DAYS - 3) * 24
+        data["sensor.outdoor_co2"] = [p for p in data["sensor.outdoor_co2"] if p[0] >= first]
+    elif scenario == "profiles":
+        changes = {
+            "occupants": [{"gender": "male", "age": 38}, {"gender": "female", "age": 38}],
+            "schedule": [{"start": "00:00", "person_activities": ["Sleeping", "Sleeping"]}],
+        }
     elif scenario == "fortnight":
         changes = {"averaging_days": 14}
     coordinators = {"house": Coordinator("house", "House", changes, data, scenario)}
+    if scenario in ("one-room", "one-room-reader"):
+        coordinators["house"].config["rooms"] = coordinators["house"].config["rooms"][:1]
     if scenario == "no-rooms":
         coordinators["house"].config["rooms"] = []
     elif scenario == "hostile":
@@ -210,7 +259,7 @@ def _session(scenario):
         coordinators["annexe"] = Coordinator("annexe", "Garden annexe", {}, data, scenario)
         coordinators["annexe"].config["rooms"] = coordinators["annexe"].config["rooms"][:1]
     user = SimpleNamespace(
-        is_admin=scenario != "non-admin",
+        is_admin=scenario not in ("non-admin", "one-room-reader"),
         permissions=SimpleNamespace(check_entity=lambda entity_id, policy: True),
     )
     entries = {} if scenario == "no-entry" else coordinators

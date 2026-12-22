@@ -7,6 +7,7 @@ PANEL_PATH = "co2-ach-monitor"
 COLORS = ("#4269D0", "#D06800", "#009F82", "#A463F2", "#C99000", "#E43872")
 
 DEFAULTS = {
+    "building_volume_m3": None,
     "baseline_ppm": 420.0,
     "daily_co2_liters": 1000.0,
     "daily_co2_low_liters": 700.0,

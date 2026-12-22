@@ -66,9 +66,18 @@ class MonitorSensor(MonitorEntity, SensorEntity):
     def extra_state_attributes(self):
         data = self.coordinator.data
         attributes = {
-            "baseline_ppm": data["baseline_ppm"],
-            "averaging_days": self.coordinator.config["averaging_days"],
+            key: data[key]
+            for key in (
+                "baseline_ppm",
+                "baseline_source",
+                "outdoor_coverage_pct",
+                "building_volume_m3",
+                "room_volume_total_m3",
+                "effective_volume_m3",
+                "partial_coverage_warning",
+            )
         }
+        attributes["averaging_days"] = self.coordinator.config["averaging_days"]
         if self.room:
             attributes.update(room_id=self.room["id"], volume_m3=self.room["volume_m3"])
         else:

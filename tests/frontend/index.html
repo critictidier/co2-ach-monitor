@@ -7,8 +7,8 @@
   /* Home Assistant's default theme values. In production the frontend supplies them. */
   html {
     --primary-background-color: #fafafa; --card-background-color: #fff; --ha-card-background: var(--card-background-color);
-    --primary-text-color: #212121; --secondary-text-color: #727272; --text-primary-color: #fff; --disabled-text-color: #bdbdbd;
-    --primary-color: #03a9f4; --divider-color: #e0e0e0; --state-icon-color: #44739e;
+    --primary-text-color: #141414; --secondary-text-color: #5e5e5e; --text-primary-color: #fff; --disabled-text-color: #bdbdbd;
+    --primary-color: #009ac7; --divider-color: rgba(0, 0, 0, .12); --state-icon-color: #44739e;
     --success-color: #43a047; --warning-color: #ffa600; --error-color: #db4437;
     --ha-card-border-radius: 12px; --ha-font-family-body: Roboto, Noto, sans-serif;
   }
@@ -17,7 +17,8 @@
     --secondary-text-color: #9b9b9b; --disabled-text-color: #6f6f6f; --divider-color: rgba(225, 225, 225, .12);
   }
   body { margin: 0; background: var(--primary-background-color); }
-  .cards { display: grid; gap: 16px; padding: 16px; max-width: 420px; }
+  .cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(360px, 100%), 1fr)); align-items: start; gap: 16px; padding: 16px; max-width: 1200px; }
+  .cards > * { height: auto; }
   .editor { background: var(--card-background-color); padding: 16px; }
 </style>
 <body>
@@ -51,7 +52,7 @@
     return reply.result;
   };
   harness.hass = (changes = {}) => ({
-    callWS, connected: true, language: "en", user: { is_admin: scenario !== "non-admin" }, config: { time_zone: "Europe/London" },
+    callWS, connected: true, language: "en", user: { is_admin: !["non-admin", "one-room-reader"].includes(scenario) }, config: { time_zone: "Europe/London" },
     locale: harness.locale ??= { language: "en", number_format: "language", time_format: "24", time_zone: "local" },
     themes: { darkMode: document.documentElement.classList.contains("dark") }, ...changes,
   });

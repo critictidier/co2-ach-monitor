@@ -1,21 +1,10 @@
 # CO2 ACH Monitor: design spec
 
-Status: implemented in `custom_components/co2_ach_monitor/frontend/`. The Figma file and the HTML mockups show the same screens; if they disagree, the mockups win because they contain the interactions.
+Status: implemented in `custom_components/co2_ach_monitor/frontend/`. The [user guide](user-guide.md) describes the result for users.
 
-## 1. Figma
+## 1. Reference
 
-The Figma file *CO2 ACH Monitor – Home Assistant UI* groups the following frames on the `Screens` page.
-
-| Screen | Section | Desktop light | Desktop dark | Mobile light | Mobile dark |
-|---|---|---|---|---|---|
-| 1 Decay mode | `3:2` | `2:387` | `3:3` | `2:2310` | `3:355` |
-| 2 Average mode | `3:609` | `2:1708` | `3:610` | `2:2589` | `3:1019` |
-| 3 Occupants & Heat Loss | `3:1349` | `2:1023` | `3:1350` | `2:2943` | `3:1983` |
-| 4 Dashboard card | `3:2642` | `2:772` | `3:2643` | `2:2148` | `3:2878` |
-
-- Every layer is editable (text, auto layout, vectors). There are no flattened screenshots.
-- All solid paints are bound to the variable collection `Home Assistant theme` (`VariableCollectionId:1:2`) with modes Light `1:0` and Dark `1:1`. Each variable's web code syntax is the CSS property name.
-- Controls are drawn as frames, not published components, because the real controls come from Home Assistant.
+The HTML mockups in section 2 are the original design reference. The shipped interface has since moved on: v0.2.0 changes are listed in section 8, and `docs/screenshots/` shows the current screens. If they disagree, the shipped interface wins.
 
 ## 2. Mockups
 
@@ -101,7 +90,7 @@ Fit quality labels are a design proposal, not from OpenEnergyMonitor: good at R�
 ### Screen 3: Occupants & Heat Loss
 
 1. Low, Central and High are starting schedules as well as a comparison. Choosing one loads it. The fourth tile shows the value the integration uses now.
-2. The schedule has one row per start time and one column per person (sex and age). Each row shows its live L/h. The first row is fixed at 00:00. Up to 6 people; the table scrolls sideways when it runs out of room.
+2. The schedule has one row per start time and one column per person (age, plus an optional CO₂ rate profile). Each row shows its live L/h. The first row is fixed at 00:00. Up to 6 people; the table scrolls sideways when it runs out of room.
 3. Activities: Away, Sleeping, Sitting, Office tasks, Play, Standing tasks, Cooking, Cleaning, Exercise, Light activity, Moderate activity.
 4. `Apply to integration` saves the total and is disabled when nothing has changed. Nothing is saved before that.
 5. The heat loss table compares decay, average and storm rates at the current ΔT and the design ΔT. `W = 0.336 × ACH × V × ΔT`.
@@ -171,12 +160,23 @@ Settled for the implementation:
 | L/day and ±100 ppm in one range | Two bars | The 0.40 to 0.75 range comes from L/day alone |
 | Schedule total of 1000 L/day | 1057 L/day, with 1000 currently applied | 1057 is what OpenEnergyMonitor's default family produces |
 
+**Changes in v0.2.0**
+
+| Area | Design |
+|---|---|
+| People | `Person N` and age only. `Adjust CO₂ rate profile (match OpenEnergyMonitor)` reveals Average, Lower and Higher, stored as `average`, `female` and `male`. It opens by itself when a saved schedule uses Lower or Higher |
+| Air volume | Average and Heat Loss use `effective_volume_m3` and show `240 m³ building · 185 m³ monitored` when a whole-home volume is set |
+| Partial coverage | An information notice in every view while `partial_coverage_warning` is true. It cannot be dismissed, because entering a whole-home volume clears it |
+| Outdoor level | The baseline and mean CO₂ tiles name the source and coverage |
+| Comparisons | Each day and each calm or windy spell uses its own outdoor baseline |
+| After Apply | The low and high limits from the save response update the Average bars at once |
+
 ## 9. Accessibility and theme notes
 
 - Series colours are Home Assistant's own graph tokens. Its first six (`--color-1` to `-6`) failed the palette check on lightness and saturation, and the yellow has only 1.7:1 contrast on white. The chosen set passes for colour-blind separation in both themes. `--color-11` is slightly under 3:1 on white, so the legend and table must stay.
 - `#03a9f4` on white is about 2.6:1, too low for text. Blue text therefore uses `--co2-primary-ink`.
 - The solid `Apply to integration` button keeps Home Assistant's white on primary, which has the same low contrast.
-- Current Home Assistant frontend source sets the default `--primary-color` to `#009ac7`. The mockups use `#03a9f4` as briefed. The integration inherits whichever is active.
+- Current Home Assistant frontend source sets the default `--primary-color` to `#009ac7`. The mockups use `#03a9f4` as briefed, and the test page and screenshots use `#009ac7`. The integration inherits whichever is active.
 - Fit quality always pairs its colour with an icon and a number.
 - Honour `prefers-reduced-motion` for the refresh spinner.
 

@@ -1,11 +1,12 @@
 """Building setup and repeatable room management."""
 
-from math import isfinite
+from math import fsum, isfinite
 from uuid import uuid4
 
 import voluptuous as vol
 from homeassistant import config_entries
 from homeassistant.core import callback
+from homeassistant.data_entry_flow import section
 from homeassistant.helpers import selector
 
 from .const import (
@@ -39,35 +40,88 @@ def _number(minimum, maximum, unit, step="any"):
     )
 
 
-def _building_schema():
-    fields = {
-        vol.Required("name"): str,
-        vol.Optional("outdoor_co2_entity"): _entity("sensor", "carbon_dioxide"),
-        vol.Required("baseline_ppm"): _number(1, 5000, "ppm"),
-        vol.Required("daily_co2_liters"): _number(PRODUCTION_MIN, PRODUCTION_MAX, "L/day"),
-        vol.Required("daily_co2_low_liters"): _number(0, 5000, "L/day"),
-        vol.Required("daily_co2_high_liters"): _number(0, 5000, "L/day"),
-        vol.Required("averaging_days"): _number(1, 365, "d", 1),
+def _co2_entity(hass, current=None):
+    """Include ppm sensors without requiring a device class or a unit filter."""
+    matches = {
+        state.entity_id
+        for state in hass.states.async_all("sensor")
+        if state.attributes.get("device_class") == "carbon_dioxide"
+        or str(state.attributes.get("unit_of_measurement", "")).strip().casefold() == "ppm"
     }
-    for key, device_class in SOURCES.items():
-        if key != "outdoor_co2_entity":
-            fields[vol.Optional(key)] = _entity("sensor", device_class)
-    fields.update(
+    if not matches:
+        return _entity("sensor", "carbon_dioxide")
+    if current:
+        # Keep a previously selected sensor editable even while it is offline.
+        matches.add(current)
+    return selector.EntitySelector(
+        {"filter": {"domain": "sensor"}, "include_entities": sorted(matches)}
+    )
+
+
+def _building_schema(hass, current=None):
+    outdoor = {
+        vol.Optional("outdoor_co2_entity"): _co2_entity(hass, current),
+        vol.Required("baseline_ppm"): _number(1, 5000, "ppm"),
+    }
+    weather = {
+        vol.Optional(key): _entity("sensor", device_class)
+        for key, device_class in SOURCES.items()
+        if key != "outdoor_co2_entity"
+    }
+    weather[vol.Required("design_delta_t_k")] = _number(0, 100, "K")
+    advanced = {
+        vol.Required("averaging_days"): _number(1, 365, "d", 1),
+        vol.Required("daily_co2_low_liters"): _number(0, PRODUCTION_MAX, "L/day"),
+        vol.Required("daily_co2_high_liters"): _number(0, PRODUCTION_MAX, "L/day"),
+        vol.Required("ppm_uncertainty"): _number(0, 5000, "ppm"),
+        vol.Required("min_duration_hours"): _number(0.1, 168, "h"),
+        vol.Required("min_drop_ppm"): _number(1, 10000, "ppm"),
+        vol.Required("min_r2"): _number(0, 1, None, 0.01),
+    }
+    return vol.Schema(
         {
-            vol.Required("design_delta_t_k"): _number(0, 100, "K"),
-            vol.Required("ppm_uncertainty"): _number(0, 5000, "ppm"),
-            vol.Required("min_duration_hours"): _number(0.1, 168, "h"),
-            vol.Required("min_drop_ppm"): _number(1, 10000, "ppm"),
-            vol.Required("min_r2"): _number(0, 1, None, 0.01),
+            vol.Required("name"): str,
+            vol.Required("daily_co2_liters"): _number(PRODUCTION_MIN, PRODUCTION_MAX, "L/day"),
+            vol.Optional("building_volume_m3"): _number(0.01, 1e6, "m³"),
+            vol.Required("outdoor_co2"): section(vol.Schema(outdoor), {"collapsed": False}),
+            vol.Required("weather"): section(vol.Schema(weather), {"collapsed": True}),
+            vol.Required("advanced"): section(vol.Schema(advanced), {"collapsed": True}),
         }
     )
-    return vol.Schema(fields)
 
 
-def _room_schema(add_more):
+def _suggestions(schema, values):
+    """Mirror the form structure while keeping entry settings flat."""
+    result = {}
+    for marker, field in schema.schema.items():
+        key = marker.schema
+        if isinstance(field, section):
+            result[key] = _suggestions(field.schema, values)
+        elif values.get(key) is not None:
+            result[key] = values[key]
+    return result
+
+
+def _flatten_building(user_input):
+    values = {**dict.fromkeys(SOURCES), "building_volume_m3": None, **user_input}
+    for group in ("outdoor_co2", "weather", "advanced"):
+        values.update(values.pop(group, {}))
+    return values
+
+
+def _building_error(values, rooms):
+    volume = values["building_volume_m3"]
+    if volume is not None and volume < fsum(r["volume_m3"] for r in rooms):
+        return "building_too_small"
+    if any(r["co2_entity"] == values["outdoor_co2_entity"] for r in rooms):
+        return "indoor_outdoor_conflict"
+    return None
+
+
+def _room_schema(hass, add_more, current=None):
     fields = {
         vol.Required("name"): str,
-        vol.Required("co2_entity"): _entity("sensor", "carbon_dioxide"),
+        vol.Required("co2_entity"): _co2_entity(hass, current),
         vol.Required("volume_m3"): _number(0.01, 1e6, "m³"),
         vol.Optional("occupancy_entity"): _entity("binary_sensor"),
         vol.Optional("window_entity"): _entity("binary_sensor"),
@@ -85,27 +139,28 @@ class _Forms:
 
     async def _building(self, step, user_input):
         errors = {}
+        values = self.pending
         if user_input is not None:
-            if not user_input["name"].strip():
+            values = _flatten_building(user_input)
+            values["name"] = values["name"].strip()
+            if not values["name"]:
                 errors["name"] = "empty_name"
-            elif not all(isfinite(user_input[key]) for key in DEFAULTS):
+            elif any(values[key] is not None and not isfinite(values[key]) for key in DEFAULTS):
                 errors["base"] = "invalid_number"
-            elif user_input["daily_co2_low_liters"] > user_input["daily_co2_high_liters"]:
-                errors["daily_co2_high_liters"] = "invalid_range"
+            elif values["daily_co2_low_liters"] > values["daily_co2_high_liters"]:
+                errors["base"] = "invalid_range"
+            elif error := _building_error(values, self.pending["rooms"]):
+                errors["base"] = error
             else:
-                self.pending.update(
-                    {**dict.fromkeys(SOURCES), **user_input, "name": user_input["name"].strip()}
-                )
+                self.pending.update(values)
                 if self.editing:
                     return await self.async_step_init()
                 return await self.async_step_room()
-        values = user_input or self.pending
+        schema = _building_schema(self.hass, self.pending.get("outdoor_co2_entity"))
         return self.async_show_form(
             step_id=step,
             errors=errors,
-            data_schema=self.add_suggested_values_to_schema(
-                _building_schema(), {k: v for k, v in values.items() if v is not None}
-            ),
+            data_schema=self.add_suggested_values_to_schema(schema, _suggestions(schema, values)),
         )
 
     async def async_step_room(self, user_input=None):
@@ -123,6 +178,8 @@ class _Forms:
                 errors["name"] = "duplicate_room"
             elif any(r["co2_entity"] == user_input["co2_entity"] for r in others):
                 errors["co2_entity"] = "duplicate_sensor"
+            elif error := _building_error(self.pending, [*others, user_input]):
+                errors["base"] = error
             else:
                 room = {**dict.fromkeys(GATES), **user_input, "name": name}
                 more = room.pop("add_another", False)
@@ -145,7 +202,8 @@ class _Forms:
             step_id="room",
             errors=errors,
             data_schema=self.add_suggested_values_to_schema(
-                _room_schema(not self.editing), {k: v for k, v in values.items() if v is not None}
+                _room_schema(self.hass, not self.editing, old and old["co2_entity"]),
+                {k: v for k, v in values.items() if v is not None},
             ),
         )
 
@@ -174,7 +232,10 @@ class OptionsFlow(_Forms, config_entries.OptionsFlowWithReload):
         if not hasattr(self, "pending"):
             self.pending = settings(self.config_entry)
             self.pending["rooms"] = list(self.pending["rooms"])
-            self.initial_production = self.pending["daily_co2_liters"]
+            self.initial_production = {
+                key: self.pending[key]
+                for key in ("daily_co2_liters", "daily_co2_low_liters", "daily_co2_high_liters")
+            }
         choices = ["building", "room", "edit_room"]
         if len(self.pending["rooms"]) > 1:
             choices.append("remove_room")
@@ -215,8 +276,10 @@ class OptionsFlow(_Forms, config_entries.OptionsFlowWithReload):
         entry = self.config_entry
         if entry.title != self.pending["name"]:
             self.hass.config_entries.async_update_entry(entry, title=self.pending["name"])
-        if self.pending["daily_co2_liters"] == self.initial_production:
-            self.pending["daily_co2_liters"] = settings(entry)["daily_co2_liters"]
+        # A schedule or number edit may have changed all three while this flow was open.
+        if all(self.pending[key] == initial for key, initial in self.initial_production.items()):
+            current = settings(entry)
+            self.pending.update({key: current[key] for key in self.initial_production})
         options = {
             **entry.options,
             **{k: self.pending[k] for k in (*DEFAULTS, *SOURCES, "name", "rooms")},

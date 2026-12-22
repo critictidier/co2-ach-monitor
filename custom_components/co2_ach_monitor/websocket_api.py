@@ -7,7 +7,15 @@ import voluptuous as vol
 from homeassistant.auth.permissions.const import POLICY_READ
 from homeassistant.components import websocket_api
 
-from .co2_production import ACTIVITY_MET, DEFAULT_OCCUPANTS, DEFAULT_SCHEDULE, calculate_schedule
+from .analysis import volume_info
+from .co2_production import (
+    ACTIVITY_MET,
+    DEFAULT_OCCUPANTS,
+    DEFAULT_SCHEDULE,
+    PROFILES,
+    calculate_schedule,
+    normalize_occupant,
+)
 from .const import DOMAIN, source_ids
 
 ENTRY = {vol.Optional("entry_id"): str}
@@ -35,6 +43,7 @@ async def analyze_range(coordinator, request, fit=False):
         _timestamp(request.get("start_iso")),
         _timestamp(request.get("end_iso")),
         request if fit else None,
+        request.get("subperiods"),
     )
 
 
@@ -43,13 +52,14 @@ def _config(coordinator, entries, admin):
     personal = config if admin else {}
     return {
         **config,
+        **volume_info(config),
         "entry_id": coordinator.entry.entry_id,
         "entries": [
             {"entry_id": key, "name": item.config["name"]} for key, item in entries.items()
         ],
         "activities": list(ACTIVITY_MET),
         "can_save": admin,
-        "occupants": personal.get("occupants", DEFAULT_OCCUPANTS),
+        "occupants": [normalize_occupant(p) for p in personal.get("occupants", DEFAULT_OCCUPANTS)],
         "schedule": personal.get("schedule", DEFAULT_SCHEDULE),
         "interpolate_age": personal.get("interpolate_age", False),
     }
@@ -61,7 +71,9 @@ async def _schedule(coordinator, msg):
     result = await coordinator.hass.async_add_executor_job(partial(calculate_schedule, **inputs))
     save = msg.get("save", False)
     if save:
-        await coordinator.async_set_production(result["daily_co2_liters"], **inputs)
+        inputs["occupants"] = [normalize_occupant(p) for p in inputs["occupants"]]
+        bounds = await coordinator.async_set_production(result["daily_co2_liters"], **inputs)
+        result.update(bounds)
     return {**result, "saved": save}
 
 
@@ -115,13 +127,21 @@ def register_commands(hass):
     """Use HA's schema and async dispatch decorators for all four commands."""
     schemas = {
         "get_config": {},
-        "get_series": {vol.Optional("start_iso"): str, vol.Optional("end_iso"): str},
+        "get_series": {
+            vol.Optional("start_iso"): str,
+            vol.Optional("end_iso"): str,
+            vol.Optional("subperiods"): vol.All(
+                [{vol.Required("start_ms"): int, vol.Required("end_ms"): int}],
+                vol.Length(max=400),
+            ),
+        },
         "fit_decay": FIT_FIELDS,
         "calculate_schedule": {
             vol.Required("occupants"): vol.All(
                 [
                     {
-                        vol.Required("gender"): vol.In(("male", "female")),
+                        vol.Optional("gender"): vol.In(PROFILES),
+                        vol.Optional("profile"): vol.In(PROFILES),
                         vol.Required("age"): vol.Any(int, float),
                     }
                 ],

@@ -4,35 +4,85 @@
     "step": {
       "user": {
         "title": "Building",
-        "description": "The outdoor sensor mean takes priority over the fixed baseline. Without both temperature sensors, heat loss uses the design temperature difference.",
+        "description": "Set up the building first, then add at least one room with a CO₂ sensor.",
         "data": {
           "name": "Building name",
-          "outdoor_co2_entity": "Outdoor CO₂ sensor",
-          "baseline_ppm": "Fixed outdoor CO₂ (ppm)",
           "daily_co2_liters": "Daily CO₂ production (L/day)",
-          "daily_co2_low_liters": "Low production estimate (L/day)",
-          "daily_co2_high_liters": "High production estimate (L/day)",
-          "averaging_days": "Averaging period (days)",
-          "wind_speed_entity": "Wind speed sensor",
-          "indoor_temp_entity": "Indoor temperature sensor",
-          "outdoor_temp_entity": "Outdoor temperature sensor",
-          "design_delta_t_k": "Design temperature difference (K)",
-          "ppm_uncertainty": "CO₂ sensor uncertainty (±ppm)",
-          "min_duration_hours": "Minimum decay duration (hours)",
-          "min_drop_ppm": "Minimum CO₂ drop (ppm)",
-          "min_r2": "Minimum fit quality (R²)"
+          "building_volume_m3": "Whole-home air volume (m³)"
+        },
+        "data_description": {
+          "name": "Choose a name to identify this building in Home Assistant and the monitor.",
+          "daily_co2_liters": "Estimate how much CO₂ everyone exhales at home in a day. You can calculate it later from an occupant schedule in the panel.",
+          "building_volume_m3": "Include unmonitored spaces. Multiply total floor area by average ceiling height, for example 100 m² × 2.4 m = 240 m³. Leave blank to use the sum of the room volumes."
+        },
+        "sections": {
+          "outdoor_co2": {
+            "name": "Outdoor CO₂",
+            "data": {
+              "outdoor_co2_entity": "Outdoor CO₂ sensor",
+              "baseline_ppm": "Fallback outdoor CO₂ (ppm)"
+            },
+            "data_description": {
+              "outdoor_co2_entity": "Choose a separate outdoor sensor reporting CO₂ in ppm. Its mean is used when readings cover at least 25% of the period.",
+              "baseline_ppm": "Used when no outdoor sensor is selected or coverage is too low. Start with 420 ppm if you have no local measurement."
+            }
+          },
+          "weather": {
+            "name": "Weather and temperature",
+            "data": {
+              "wind_speed_entity": "Wind speed sensor",
+              "indoor_temp_entity": "Indoor temperature sensor",
+              "outdoor_temp_entity": "Outdoor temperature sensor",
+              "design_delta_t_k": "Design temperature difference (K)"
+            },
+            "data_description": {
+              "wind_speed_entity": "Select a local wind sensor to compare air changes on calm and windy days.",
+              "indoor_temp_entity": "Choose a sensor typical of the heated space. Heat loss uses measured temperatures when both indoor and outdoor readings are available.",
+              "outdoor_temp_entity": "Choose a shaded outdoor sensor to measure the temperature difference across the building.",
+              "design_delta_t_k": "Used for design heat loss and when either temperature is missing. For example, 20 °C indoors and −3 °C outdoors give 23 K."
+            }
+          },
+          "advanced": {
+            "name": "Advanced",
+            "data": {
+              "averaging_days": "Averaging period (days)",
+              "daily_co2_low_liters": "Low production estimate (L/day)",
+              "daily_co2_high_liters": "High production estimate (L/day)",
+              "ppm_uncertainty": "CO₂ sensor uncertainty (±ppm)",
+              "min_duration_hours": "Minimum decay duration (hours)",
+              "min_drop_ppm": "Minimum CO₂ drop (ppm)",
+              "min_r2": "Minimum fit quality (R²)"
+            },
+            "data_description": {
+              "averaging_days": "Set how many days of history the sensors use. A longer period smooths out day-to-day changes.",
+              "daily_co2_low_liters": "Enter a plausible lower limit for daily production. Saving a schedule or editing the production number rescales both limits.",
+              "daily_co2_high_liters": "Enter a plausible upper limit for daily production. Both limits affect the Average ACH range.",
+              "ppm_uncertainty": "Enter the possible error in the indoor CO₂ reading. A larger error widens the Average ACH range.",
+              "min_duration_hours": "Ignore shorter falls in CO₂ when detecting decay automatically.",
+              "min_drop_ppm": "Require at least this much decline to distinguish a decay from sensor noise.",
+              "min_r2": "Choose a value from 0 to 1. Values closer to 1 accept only falls that follow an exponential curve closely."
+            }
+          }
         }
       },
       "room": {
         "title": "Room",
-        "description": "Enter the air volume represented by this sensor. Occupancy and opening sensors exclude affected periods from automatic decay detection.",
+        "description": "Enter the air volume represented by this sensor.",
         "data": {
           "name": "Room name",
-          "co2_entity": "CO₂ sensor",
-          "volume_m3": "Room volume (m³)",
+          "co2_entity": "Indoor CO₂ sensor",
+          "volume_m3": "Room air volume (m³)",
           "occupancy_entity": "Occupancy sensor",
           "window_entity": "Window or door sensor",
           "add_another": "Add another room"
+        },
+        "data_description": {
+          "name": "Use a different name for each monitored space.",
+          "co2_entity": "Choose a sensor reporting CO₂ in ppm. Each room needs its own sensor, separate from the outdoor sensor.",
+          "volume_m3": "Multiply floor area by ceiling height, for example 15 m² × 2.4 m = 36 m³. This volume sets the room’s weight in the building mean.",
+          "occupancy_entity": "Exclude periods when this sensor detects someone in the room from automatic decay detection.",
+          "window_entity": "Exclude periods when this window or door is open from automatic decay detection.",
+          "add_another": "Select to set up another sensor before finishing."
         }
       }
     },
@@ -41,7 +91,9 @@
       "invalid_number": "Enter a finite number.",
       "invalid_range": "The high estimate must be at least as large as the low estimate.",
       "duplicate_room": "Choose a different room name.",
-      "duplicate_sensor": "This CO₂ sensor is already assigned to a room."
+      "duplicate_sensor": "This CO₂ sensor is already assigned to a room.",
+      "building_too_small": "Whole-home air volume must be at least the sum of all room volumes. Increase it, clear it or reduce the room volumes.",
+      "indoor_outdoor_conflict": "Choose a different sensor. Indoor and outdoor CO₂ readings must come from separate sensors."
     }
   },
   "options": {
@@ -54,60 +106,118 @@
           "edit_room": "Edit a room",
           "remove_room": "Remove a room",
           "save": "Save changes"
-        }
+        },
+        "description": "Choose Save changes from the menu to apply your edits."
       },
       "building": {
         "title": "Edit building settings",
-        "description": "Clear the outdoor CO₂ sensor to use the fixed baseline. Clear either temperature sensor to use the design temperature difference. Choose Save changes from the menu to apply your edits.",
+        "description": "Clear an optional setting to stop using it. Choose Save changes from the menu to apply your edits.",
         "data": {
-          "name": "Building display name",
-          "outdoor_co2_entity": "Outdoor CO₂ source",
-          "baseline_ppm": "Fixed outdoor CO₂",
-          "daily_co2_liters": "Daily CO₂ production",
-          "daily_co2_low_liters": "Low production estimate",
-          "daily_co2_high_liters": "High production estimate",
-          "averaging_days": "Averaging period",
-          "wind_speed_entity": "Wind speed source",
-          "indoor_temp_entity": "Indoor temperature source",
-          "outdoor_temp_entity": "Outdoor temperature source",
-          "design_delta_t_k": "Design temperature difference",
-          "ppm_uncertainty": "CO₂ sensor uncertainty",
-          "min_duration_hours": "Minimum decay duration",
-          "min_drop_ppm": "Minimum CO₂ drop",
-          "min_r2": "Minimum R² for automatic detection"
+          "name": "Building name",
+          "daily_co2_liters": "Daily CO₂ production (L/day)",
+          "building_volume_m3": "Whole-home air volume (m³)"
+        },
+        "data_description": {
+          "name": "Choose a name to identify this building in Home Assistant and the monitor.",
+          "daily_co2_liters": "Estimate how much CO₂ everyone exhales at home in a day. You can calculate it later from an occupant schedule in the panel.",
+          "building_volume_m3": "Include unmonitored spaces. Multiply total floor area by average ceiling height, for example 100 m² × 2.4 m = 240 m³. Leave blank to use the sum of the room volumes."
+        },
+        "sections": {
+          "outdoor_co2": {
+            "name": "Outdoor CO₂",
+            "data": {
+              "outdoor_co2_entity": "Outdoor CO₂ sensor",
+              "baseline_ppm": "Fallback outdoor CO₂ (ppm)"
+            },
+            "data_description": {
+              "outdoor_co2_entity": "Choose a separate outdoor sensor reporting CO₂ in ppm. Its mean is used when readings cover at least 25% of the period.",
+              "baseline_ppm": "Used when no outdoor sensor is selected or coverage is too low. Start with 420 ppm if you have no local measurement."
+            }
+          },
+          "weather": {
+            "name": "Weather and temperature",
+            "data": {
+              "wind_speed_entity": "Wind speed sensor",
+              "indoor_temp_entity": "Indoor temperature sensor",
+              "outdoor_temp_entity": "Outdoor temperature sensor",
+              "design_delta_t_k": "Design temperature difference (K)"
+            },
+            "data_description": {
+              "wind_speed_entity": "Select a local wind sensor to compare air changes on calm and windy days.",
+              "indoor_temp_entity": "Choose a sensor typical of the heated space. Heat loss uses measured temperatures when both indoor and outdoor readings are available.",
+              "outdoor_temp_entity": "Choose a shaded outdoor sensor to measure the temperature difference across the building.",
+              "design_delta_t_k": "Used for design heat loss and when either temperature is missing. For example, 20 °C indoors and −3 °C outdoors give 23 K."
+            }
+          },
+          "advanced": {
+            "name": "Advanced",
+            "data": {
+              "averaging_days": "Averaging period (days)",
+              "daily_co2_low_liters": "Low production estimate (L/day)",
+              "daily_co2_high_liters": "High production estimate (L/day)",
+              "ppm_uncertainty": "CO₂ sensor uncertainty (±ppm)",
+              "min_duration_hours": "Minimum decay duration (hours)",
+              "min_drop_ppm": "Minimum CO₂ drop (ppm)",
+              "min_r2": "Minimum fit quality (R²)"
+            },
+            "data_description": {
+              "averaging_days": "Set how many days of history the sensors use. A longer period smooths out day-to-day changes.",
+              "daily_co2_low_liters": "Enter a plausible lower limit for daily production. Saving a schedule or editing the production number rescales both limits.",
+              "daily_co2_high_liters": "Enter a plausible upper limit for daily production. Both limits affect the Average ACH range.",
+              "ppm_uncertainty": "Enter the possible error in the indoor CO₂ reading. A larger error widens the Average ACH range.",
+              "min_duration_hours": "Ignore shorter falls in CO₂ when detecting decay automatically.",
+              "min_drop_ppm": "Require at least this much decline to distinguish a decay from sensor noise.",
+              "min_r2": "Choose a value from 0 to 1. Values closer to 1 accept only falls that follow an exponential curve closely."
+            }
+          }
         }
       },
       "room": {
         "title": "Room",
-        "description": "Each room needs its own CO₂ sensor. Clear an optional sensor to stop excluding periods based on its state.",
+        "description": "Choose Save changes from the menu to apply your edits.",
         "data": {
-          "name": "Room display name",
+          "name": "Room name",
           "co2_entity": "Indoor CO₂ sensor",
-          "volume_m3": "Room volume",
-          "occupancy_entity": "Occupancy sensor (optional)",
-          "window_entity": "Window or door sensor (optional)"
+          "volume_m3": "Room air volume (m³)",
+          "occupancy_entity": "Occupancy sensor",
+          "window_entity": "Window or door sensor"
+        },
+        "data_description": {
+          "name": "Use a different name for each monitored space.",
+          "co2_entity": "Choose a sensor reporting CO₂ in ppm. Each room needs its own sensor, separate from the outdoor sensor.",
+          "volume_m3": "Multiply floor area by ceiling height, for example 15 m² × 2.4 m = 36 m³. This volume sets the room’s weight in the building mean.",
+          "occupancy_entity": "Exclude periods when this sensor detects someone in the room from automatic decay detection.",
+          "window_entity": "Exclude periods when this window or door is open from automatic decay detection."
         }
       },
       "edit_room": {
         "title": "Edit a room",
         "data": {
           "room_id": "Room"
+        },
+        "data_description": {
+          "room_id": "Select the room whose name, volume or sensors you want to change."
         }
       },
       "remove_room": {
         "title": "Remove a room",
-        "description": "The room and its sensors will be removed when you save your changes.",
+        "description": "Choose Save changes from the menu to apply your edits.",
         "data": {
           "room_id": "Room to remove"
+        },
+        "data_description": {
+          "room_id": "Select a room to remove. At least one monitored room must remain."
         }
       }
     },
     "error": {
-      "empty_name": "The display name cannot be blank.",
-      "invalid_number": "Check the numeric values before saving.",
-      "invalid_range": "Increase the high estimate or reduce the low estimate.",
-      "duplicate_room": "Another room already has this name.",
-      "duplicate_sensor": "Select a CO₂ sensor that no other room uses."
+      "empty_name": "Enter a name.",
+      "invalid_number": "Enter a finite number.",
+      "invalid_range": "The high estimate must be at least as large as the low estimate.",
+      "duplicate_room": "Choose a different room name.",
+      "duplicate_sensor": "This CO₂ sensor is already assigned to a room.",
+      "building_too_small": "Whole-home air volume must be at least the sum of all room volumes. Increase it, clear it or reduce the room volumes.",
+      "indoor_outdoor_conflict": "Choose a different sensor. Indoor and outdoor CO₂ readings must come from separate sensors."
     }
   },
   "entity": {

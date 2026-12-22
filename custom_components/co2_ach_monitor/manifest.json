@@ -1,6 +1,7 @@
 {
   "domain": "co2_ach_monitor",
   "name": "CO2 ACH Monitor",
+  "categories": ["sensors.air_quality", "climate.fans_ventilation"],
   "codeowners": ["@critictidier"],
   "config_flow": true,
   "dependencies": ["recorder", "frontend", "http", "panel_custom"],
@@ -9,5 +10,5 @@
   "iot_class": "calculated",
   "issue_tracker": "https://github.com/critictidier/co2-ach-monitor/issues",
   "requirements": [],
-  "version": "0.1.0"
+  "version": "0.2.0"
 }

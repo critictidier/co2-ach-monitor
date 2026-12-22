@@ -20,6 +20,7 @@ import {
   morph,
   navigate,
   nextStart,
+  periodBaseline,
   presetSchedule,
   roomColor,
   summarizeFits,
@@ -45,6 +46,7 @@ const plainSchedule = (occupants, rows) => ({
     person_activities: [...person_activities],
   })),
 });
+const customProfile = (person) => person.gender !== "average";
 const byStart = (a, b) => (a.start < b.start ? -1 : a.start > b.start ? 1 : 0);
 
 class Co2AchPanel extends HTMLElement {
@@ -154,6 +156,11 @@ class Co2AchPanel extends HTMLElement {
     return this.daily ?? this.config.daily_co2_liters;
   }
 
+  /** People whose CO₂ rate differs from the default average profile. */
+  customProfiles() {
+    return this.schedule.occupants.filter(customProfile).length;
+  }
+
   /** Every average rate is proportional to production, so a preview only needs this factor. */
   productionRatio() {
     return this.dailyLiters() / this.config.daily_co2_liters;
@@ -167,7 +174,18 @@ class Co2AchPanel extends HTMLElement {
       key,
       isNum(value) && key.includes("ach") ? value * ratio : value,
     ]);
-    return Object.fromEntries(scaled);
+    const result = Object.fromEntries(scaled);
+    // The limits can change with a saved schedule, so take them from the current settings.
+    const bound = (liters) =>
+      averageAch(
+        liters * this.productionRatio(),
+        result.total_volume_m3,
+        result.weighted_mean_co2_ppm,
+        result.outdoor_co2_ppm
+      );
+    result.production_ach_low = bound(this.config.daily_co2_low_liters);
+    result.production_ach_high = bound(this.config.daily_co2_high_liters);
+    return result;
   }
 
   windowInputType() {
@@ -213,7 +231,7 @@ class Co2AchPanel extends HTMLElement {
     this.allChips = false;
     this.daily = null;
     this.heat = {};
-    this.schedule = { occupants: [], rows: [] };
+    this.schedule = { occupants: [], rows: [], profiles: false };
     this._fitToken = (this._fitToken || 0) + 1;
     this._previewToken = (this._previewToken || 0) + 1;
   }
@@ -276,7 +294,12 @@ class Co2AchPanel extends HTMLElement {
     slot.busy = true;
     this._render();
     try {
-      const series = await getSeries(this._hass, this.entryId, start, end);
+      // Only the average view compares days, and only a sensor can make their baselines differ.
+      const days =
+        slot === this.average && this.config.outdoor_co2_entity
+          ? calendarDays(this.fmt, start, end)
+          : undefined;
+      const series = await getSeries(this._hass, this.entryId, start, end, days);
       if (token !== slot.token || !this.config) return false;
       const colors = new Map(this.config.rooms.map((room) => [room.id, room.color]));
       slot.data = this._prepare({
@@ -316,10 +339,17 @@ class Co2AchPanel extends HTMLElement {
         end,
         wind: complete(timeMean(data.wind_speed, start, end)),
         ppm: complete(timeMean(data.weighted_co2, start, end)),
+        baseline: this._baseline(data, start, end),
       };
     });
     data.spells = windSpells(data.days);
+    for (const spell of Object.values(data.spells || {}))
+      spell.baseline = this._baseline(data, spell.start, spell.end);
     return data;
+  }
+
+  _baseline(data, start, end) {
+    return periodBaseline(data, start, end, this.config.baseline_ppm);
   }
 
   /* ---------- Decay ---------- */
@@ -524,7 +554,11 @@ class Co2AchPanel extends HTMLElement {
 
   _loadSchedule() {
     const { occupants, schedule } = this.config;
-    const copy = { occupants: occupants.map((p) => ({ ...p })), rows: withIds(schedule) };
+    const copy = {
+      occupants: occupants.map((p) => ({ ...p })),
+      rows: withIds(schedule),
+      profiles: this.schedule.profiles || occupants.some(customProfile), // Never hide saved choices.
+    };
     this.schedule = { ...this.schedule, ...copy }; // Keep the last totals until new ones arrive.
     this._previewSoon(0);
   }
@@ -594,6 +628,8 @@ class Co2AchPanel extends HTMLElement {
         occupants: payload.occupants,
         schedule: payload.schedule,
         daily_co2_liters: result.daily_co2_liters,
+        daily_co2_low_liters: result.daily_co2_low_liters,
+        daily_co2_high_liters: result.daily_co2_high_liters,
       };
       this.daily = null;
       s.applying = false;
@@ -661,10 +697,11 @@ class Co2AchPanel extends HTMLElement {
       },
       "add-person": () => {
         if (s.occupants.length >= 6) return;
-        s.occupants.push({ gender: "female", age: 30 });
+        s.occupants.push({ gender: "average", age: 30 });
         for (const row of s.rows) row.person_activities.push(row.person_activities[0]);
         this._previewSoon();
       },
+      profiles: () => (s.profiles = !s.profiles),
       "drop-person": () => {
         if (s.occupants.length < 2) return;
         s.occupants.splice(Number(id), 1);
@@ -707,7 +744,7 @@ class Co2AchPanel extends HTMLElement {
       this._refresh();
     } else if (field === "window") this._editWindow(Number(id), value);
     else if (field === "custom") this._editCustom(Number(id), value);
-    else if (field === "gender") {
+    else if (field === "profile") {
       s.occupants[id].gender = value;
       this._previewSoon();
     } else if (field === "activity") {
@@ -788,7 +825,7 @@ class Co2AchPanel extends HTMLElement {
       const points = data.days
         .map((d) => ({
           wind: d.wind,
-          ach: averageAch(this.dailyLiters(), data.total_volume_m3, d.ppm, data.baseline_ppm),
+          ach: averageAch(this.dailyLiters(), data.total_volume_m3, d.ppm, d.baseline),
           marked: marked(d),
           label: fmt.day(d.start),
         }))

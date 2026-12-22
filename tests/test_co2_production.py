@@ -10,6 +10,7 @@ from custom_components.co2_ach_monitor.co2_production import (
     RATES,
     calculate_co2_rate,
     calculate_schedule,
+    scaled_production_bounds,
 )
 
 
@@ -52,13 +53,63 @@ def test_all_rates_and_interpolation():
 
 
 def test_reference_family_schedule():
-    default = calculate_schedule(DEFAULT_OCCUPANTS, DEFAULT_SCHEDULE)
+    family = [
+        {"gender": "male", "age": 38},
+        {"gender": "female", "age": 38},
+        {"gender": "female", "age": 4},
+        {"gender": "male", "age": 0},
+    ]
+    default = calculate_schedule(family, DEFAULT_SCHEDULE)
     assert default["daily_co2_liters"] == pytest.approx(1057.329)
     assert sum(row["duration_hours"] for row in default["intervals"]) == 24
     assert default["intervals"][2]["liters_per_hour"] == 0
     assert default["intervals"][-1]["end"] == "24:00"
-    linear = calculate_schedule(DEFAULT_OCCUPANTS, DEFAULT_SCHEDULE, interpolate_age=True)
+    linear = calculate_schedule(family, DEFAULT_SCHEDULE, interpolate_age=True)
     assert linear["daily_co2_liters"] == pytest.approx(1093.713)
+
+
+def test_average_profiles():
+    for male, female, average in zip(RATES["male"], RATES["female"], RATES["average"], strict=True):
+        assert average == tuple((m + f) / 2 for m, f in zip(male, female, strict=True))
+    for activity in ACTIVITY_MET:
+        expected = (
+            sum(
+                calculate_co2_rate(38, gender, activity, interpolate_age=True)
+                for gender in ("male", "female")
+            )
+            / 2
+        )
+        assert calculate_co2_rate(
+            38, "unspecified", activity, interpolate_age=True
+        ) == pytest.approx(expected)
+    assert [{"gender": "average", "age": age} for age in (38, 38, 4, 0)] == DEFAULT_OCCUPANTS
+    people = [
+        {"age": 38},
+        {"age": 38, "profile": "average"},
+        {"age": 4, "gender": "unspecified"},
+        {"age": 0, "profile": "unspecified"},
+    ]
+    example = calculate_schedule(DEFAULT_OCCUPANTS, DEFAULT_SCHEDULE)
+    assert calculate_schedule(people, DEFAULT_SCHEDULE) == example
+    assert example["daily_co2_liters"] == pytest.approx(1060.119)
+
+
+@pytest.mark.parametrize(
+    ("old", "low", "high", "new", "expected"),
+    [
+        (1000, 600, 1600, 750, (450, 1200)),
+        (1000, 0, 1600, 5000, (0, 5000)),
+        (1000, 1000, 1000, 500.2, (500, 501)),
+        (0, 0, 500, 600, (420, 780)),
+        (200, 500, 700, 600, (420, 780)),
+        (900, 500, 700, 600, (420, 780)),
+    ],
+)
+def test_scaled_bounds(old, low, high, new, expected):
+    config = {"daily_co2_liters": old, "daily_co2_low_liters": low, "daily_co2_high_liters": high}
+    bounds = scaled_production_bounds(config, new)
+    assert (bounds["daily_co2_low_liters"], bounds["daily_co2_high_liters"]) == expected
+    assert all(isinstance(n, int) for n in bounds.values())
 
 
 def test_minute_precision():

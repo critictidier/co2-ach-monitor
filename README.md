@@ -1,142 +1,152 @@
-<img src="assets/icon.svg" width="64" height="64" alt="CO2 ACH Monitor icon">
+<img src="https://github.com/critictidier/co2-ach-monitor/blob/main/assets/icon.svg?raw=true" width="64" height="64" alt="CO2 ACH Monitor icon">
 
 # CO2 ACH Monitor for Home Assistant
 
-A native Home Assistant custom integration that measures **Air Changes per Hour (ACH)** and **ventilation heat loss** from your existing CO₂ sensors — implementing 100% of the [OpenEnergyMonitor CO₂ air-change-rate methodology](https://docs.openenergymonitor.org/heatpumps/measuring_ach_with_co2.html) directly on top of Home Assistant Recorder with no external services required.
+Find out how fast air leaks through your home, and what heating it costs, using the CO₂ sensors you already have.
+
+The integration reads your sensor history, measures **air changes per hour (ACH)** and converts them to **ventilation heat loss in watts**. It is based on the [OpenEnergyMonitor CO₂ air-change-rate methodology](https://docs.openenergymonitor.org/heatpumps/measuring_ach_with_co2.html). Everything runs locally in Home Assistant.
+
+<picture><source media="(prefers-color-scheme: dark)" srcset="https://github.com/critictidier/co2-ach-monitor/blob/main/docs/screenshots/panel-decay-desktop-dark.png?raw=true"><img alt="CO2 ACH Monitor showing CO₂ falling in six rooms after everyone leaves, with an air change rate of 0.49 ACH and heat loss of 30.5 W/K" src="https://github.com/critictidier/co2-ach-monitor/blob/main/docs/screenshots/panel-decay-desktop-light.png?raw=true"></picture>
+
+*Screenshots show the shipped interface with simulated readings.*
+
+## Why measure ACH and ventilation heat loss?
+
+One air change per hour means that a volume of outdoor air equal to your home's volume enters every hour and has to be heated. Most heat-loss calculations assume this number. You can measure it.
+
+```text
+Heat loss (W) = 0.336 × ACH × volume (m³) × temperature difference (K)
+```
+
+### Size a heat pump with a measured number
+
+For a 185 m³ house at a 23 K temperature difference:
+
+| Air change rate | Ventilation heat loss |
+| --- | --- |
+| 1.7 ACH, from pre-2000 rule-of-thumb room rates | about 2.4 kW |
+| 0.6 ACH, measured | about 0.86 kW |
+
+That gap of about 1.6 kW is worth raising in your heat-loss survey, because an oversized heat pump costs more and can run less efficiently. Treat the measurement as evidence for your designer, not as a replacement for the survey. Newer methods already assume less: the MCS calculator moved to the EN 12831 ventilation method in December 2024, and the [2026 CIBSE Domestic Heating Design Guide](https://www.cibse.org/policy-advocacy/news/cibse-launches-new-domestic-heating-design-guide/) updates the older guidance.
+
+### Check that draught-proofing worked
+
+Going from 0.8 to 0.6 ACH in a 200 m³ home saves about 13 W/K, or roughly 310 W on a day with a 23 K difference. Compare nights with similar wind before and after the work. Otherwise the weather can hide or exaggerate the change.
+
+### See what wind costs
+
+A mild storm can cost as much heat as a hard frost. In [OpenEnergyMonitor's 185 m³ example](https://docs.openenergymonitor.org/heatpumps/measuring_ach_with_co2.html):
+
+| Weather | Air change rate | Heat loss |
+| --- | --- | --- |
+| Storm at 9 °C outdoors, 11 K difference | 1.24 ACH | about 848 W |
+| Calm frost at −1 °C outdoors, 23 K difference | 0.6 ACH | about 858 W |
+
+Add a wind sensor and the monitor compares your own calm and windy days.
+
+### Balance fresh air and heat
+
+Lower is not always better. For two adults sleeping in a closed 30 m³ bedroom, after eight hours:
+
+| Air change rate | CO₂ by morning |
+| --- | --- |
+| 0.7 ACH | about 1,500 ppm |
+| 0.2 ACH | more than 3,000 ppm |
+
+Researchers at the [Technical University of Denmark (DTU)](https://www.dtu.dk/english/NewsArchive/2023/05/Ventilate-your-bedroom-at-night-You-perform-better-the-next-day) describe under 750 ppm as adequate for sleep, 750 to 1,150 ppm as possibly insufficient, and above 1,150 ppm as insufficient. Above 2,600 ppm, next-day performance suffers too. Raising this bedroom from 0.3 to 0.7 ACH costs only about 60 W at a 15 K difference.
+
+## Installation
+
+You need Home Assistant 2025.12 or newer and at least one indoor CO₂ sensor that reports in ppm.
+
+### HACS
+
+1. Open **HACS**, then choose **Custom repositories** from the ⋮ menu.
+2. Add `https://github.com/critictidier/co2-ach-monitor` with the type **Integration**.
+3. Open **CO2 ACH Monitor**, choose **Download** and restart Home Assistant.
+
+HACS announces new releases under **Settings → System → Updates**.
+
+### Manual
+
+Copy `custom_components/co2_ach_monitor` into the `custom_components` folder of your Home Assistant configuration, then restart. Repeat this for each new version.
+
+## 5-minute quick start
+
+1. Go to **Settings → Devices & services → Add integration** and search for **CO2 ACH Monitor**.
+2. On the **Building** form, enter your **Whole-home air volume**: total floor area × ceiling height. For example, 100 m² × 2.4 m = 240 m³. Keep the other defaults for now.
+3. On the **Room** form, choose a CO₂ sensor and enter that room's volume. Select **Add another room** if you have more sensors.
+4. Open **CO2 ACH Monitor** in the sidebar. Existing history is analysed straight away.
+5. Open **Occupants & Heat Loss**, enter who lives in the home and choose **Apply to integration**. This replaces the default 1000 L/day of exhaled CO₂.
+
+The first decay result needs a period when CO₂ falls for at least two hours, such as after everyone leaves. See the [setup guide](docs/setup.md) for every field and for ready-made recipes.
 
 ## Screenshots
 
-All views adapt automatically to Home Assistant's default light and dark themes (and custom HA themes via standard CSS custom properties).
+<details>
+<summary>More screenshots (Average & Wind, Occupants & Heat Loss, Dashboard Cards)</summary>
 
-### Decay Analysis (Sidebar Panel)
-Interactive multi-sensor CO₂ decay chart with drag-selectable windows, detected decay chips, wind speed lane, and one-click joint `(ACH, C_base)` curve refinement:
+**Average & Wind:** long-term rate with its uncertainty, and calm days against windy days.
 
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/mockups/screenshots/1-decay-desktop-dark.png">
-  <source media="(prefers-color-scheme: light)" srcset="docs/mockups/screenshots/1-decay-desktop-light.png">
-  <img alt="CO2 ACH Monitor — Decay Analysis sidebar panel" src="docs/mockups/screenshots/1-decay-desktop-light.png">
-</picture>
+<picture><source media="(prefers-color-scheme: dark)" srcset="https://github.com/critictidier/co2-ach-monitor/blob/main/docs/screenshots/panel-average-desktop-dark.png?raw=true"><img alt="Average view with volume, mean CO₂, sensitivity ranges and the calm and windy comparison" src="https://github.com/critictidier/co2-ach-monitor/blob/main/docs/screenshots/panel-average-desktop-light.png?raw=true"></picture>
 
-### Average Method & Wind Correlation (Michael de Podesta)
-Volume-weighted building CO₂ average with daily-production and sensor-offset sensitivity bars, plus calm-vs-windy ACH correlation:
+**Occupants & Heat Loss:** estimate exhaled CO₂ from a daily schedule and compare heat-loss scenarios.
 
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/mockups/screenshots/2-average-desktop-dark.png">
-  <source media="(prefers-color-scheme: light)" srcset="docs/mockups/screenshots/2-average-desktop-light.png">
-  <img alt="CO2 ACH Monitor — Average Mode and Wind Correlation" src="docs/mockups/screenshots/2-average-desktop-light.png">
-</picture>
+<picture><source media="(prefers-color-scheme: dark)" srcset="https://github.com/critictidier/co2-ach-monitor/blob/main/docs/screenshots/panel-occupants-desktop-dark.png?raw=true"><img alt="Occupant schedule for two people and the ventilation heat loss table" src="https://github.com/critictidier/co2-ach-monitor/blob/main/docs/screenshots/panel-occupants-desktop-light.png?raw=true"></picture>
 
-### Occupants Schedule & Ventilation Heat Loss
-Built-in Persily & de Jonge (2017) occupant activity schedule calculator with live `L/day` profile and ventilation heat-loss comparison (`0.336 × ACH × V × ΔT`):
+**Dashboard Cards:** compact, expanded decay and expanded average layouts.
 
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/mockups/screenshots/3-occupants-desktop-dark.png">
-  <source media="(prefers-color-scheme: light)" srcset="docs/mockups/screenshots/3-occupants-desktop-light.png">
-  <img alt="CO2 ACH Monitor — Occupant Schedule and Ventilation Heat Loss" src="docs/mockups/screenshots/3-occupants-desktop-light.png">
-</picture>
+<picture><source media="(prefers-color-scheme: dark)" srcset="https://github.com/critictidier/co2-ach-monitor/blob/main/docs/screenshots/cards-desktop-dark.png?raw=true"><img alt="Three dashboard card layouts side by side" src="https://github.com/critictidier/co2-ach-monitor/blob/main/docs/screenshots/cards-desktop-light.png?raw=true"></picture>
 
-### Lovelace Dashboard Cards (`custom:co2-ach-card`)
-Compact and expanded dashboard cards sitting natively alongside standard Home Assistant tile cards:
+</details>
 
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/mockups/screenshots/4-card-desktop-dark.png">
-  <source media="(prefers-color-scheme: light)" srcset="docs/mockups/screenshots/4-card-desktop-light.png">
-  <img alt="CO2 ACH Monitor — Compact and Expanded Lovelace Dashboard Cards" src="docs/mockups/screenshots/4-card-desktop-light.png">
-</picture>
+<details>
+<summary>Setup & Configuration flow screenshots</summary>
+
+**Building**
+
+<img alt="Building form with the Outdoor CO₂ section open" src="https://github.com/critictidier/co2-ach-monitor/blob/main/docs/screenshots/setup-building.png?raw=true" width="420">
+
+**Room**
+
+<img alt="Room form with a name, CO₂ sensor and volume" src="https://github.com/critictidier/co2-ach-monitor/blob/main/docs/screenshots/setup-room.png?raw=true" width="420">
+
+**Configure menu**
+
+<img alt="Options menu ending with Save changes" src="https://github.com/critictidier/co2-ach-monitor/blob/main/docs/screenshots/setup-options-menu.png?raw=true" width="420">
+
+The [setup guide](docs/setup.md) also shows the Weather and Advanced sections.
+
+</details>
 
 <details>
 <summary>Mobile layout previews</summary>
 
-| Decay | Average | Occupants & Heat Loss | Dashboard Card |
+| Decay | Average | Occupants | Dashboard cards |
 | :---: | :---: | :---: | :---: |
-| <picture><source media="(prefers-color-scheme: dark)" srcset="docs/mockups/screenshots/1-decay-mobile-dark.png"><img alt="Decay mobile view" src="docs/mockups/screenshots/1-decay-mobile-light.png" width="220"></picture> | <picture><source media="(prefers-color-scheme: dark)" srcset="docs/mockups/screenshots/2-average-mobile-dark.png"><img alt="Average mobile view" src="docs/mockups/screenshots/2-average-mobile-light.png" width="220"></picture> | <picture><source media="(prefers-color-scheme: dark)" srcset="docs/mockups/screenshots/3-occupants-mobile-dark.png"><img alt="Occupants mobile view" src="docs/mockups/screenshots/3-occupants-mobile-light.png" width="220"></picture> | <picture><source media="(prefers-color-scheme: dark)" srcset="docs/mockups/screenshots/4-card-mobile-dark.png"><img alt="Card mobile view" src="docs/mockups/screenshots/4-card-mobile-light.png" width="220"></picture> |
+| <picture><source media="(prefers-color-scheme: dark)" srcset="https://github.com/critictidier/co2-ach-monitor/blob/main/docs/screenshots/panel-decay-mobile-dark.png?raw=true"><img alt="Decay on a phone" src="https://github.com/critictidier/co2-ach-monitor/blob/main/docs/screenshots/panel-decay-mobile-light.png?raw=true" width="200"></picture> | <picture><source media="(prefers-color-scheme: dark)" srcset="https://github.com/critictidier/co2-ach-monitor/blob/main/docs/screenshots/panel-average-mobile-dark.png?raw=true"><img alt="Average on a phone" src="https://github.com/critictidier/co2-ach-monitor/blob/main/docs/screenshots/panel-average-mobile-light.png?raw=true" width="200"></picture> | <picture><source media="(prefers-color-scheme: dark)" srcset="https://github.com/critictidier/co2-ach-monitor/blob/main/docs/screenshots/panel-occupants-mobile-dark.png?raw=true"><img alt="Occupants on a phone" src="https://github.com/critictidier/co2-ach-monitor/blob/main/docs/screenshots/panel-occupants-mobile-light.png?raw=true" width="200"></picture> | <picture><source media="(prefers-color-scheme: dark)" srcset="https://github.com/critictidier/co2-ach-monitor/blob/main/docs/screenshots/cards-mobile-dark.png?raw=true"><img alt="Dashboard cards on a phone" src="https://github.com/critictidier/co2-ach-monitor/blob/main/docs/screenshots/cards-mobile-light.png?raw=true" width="200"></picture> |
 
 </details>
 
-## Features
+## Important limits and safety notes
 
-- **Exponential CO₂ Decay Method (Automatic + Interactive):**
-  - Automatically scans Home Assistant Recorder history/statistics for clean unoccupied CO₂ decay windows (respecting optional occupancy and window/door sensors).
-  - Supports **joint iterative curve refinement** of both `ACH` and the true outdoor/equilibrium baseline `C_base` ($C(t) = (C_{\text{start}} - C_{\text{base}}) \cdot e^{-\text{ACH} \cdot t} + C_{\text{base}}$), just like the Emoncms CO₂ Monitor app's **Refine** workflow.
-  - Interactive chart drag-selection with live `R²` quality indicator and fitted curve overlay.
-- **Michael de Podesta Averaging Method:**
-  - Volume-weighted mean CO₂ across multiple room sensors over a configurable rolling window (24h, 7d, 30d, or custom).
-  - Built-in **sensitivity range** for daily CO₂ production uncertainty (e.g. Low / Central / High `L/day`) and sensor offset uncertainty (`±ppm`).
-- **Persily & de Jonge (2017) Occupant CO₂ Schedule Calculator:**
-  - Built-in activity schedule builder (sex, age, hourly activities) matching OpenEnergyMonitor's CO₂ simulator to estimate household `L/day` production and apply it directly to the integration.
-- **Wind Speed & Ventilation Heat Loss Analysis:**
-  - Optional wind speed lane and calm-vs-windy ACH correlation.
-  - Ventilation heat loss coefficient (`0.336 × ACH × V`, `W/K`) and live / design-ΔT ventilation heat loss (`W`).
-- **Native Home Assistant UI (Default Theme):**
-  - Auto-registered **CO2 ACH Monitor** sidebar panel (Light & Dark mode via native HA CSS custom properties, responsive desktop & mobile layouts).
-  - Auto-registered **`custom:co2-ach-card`** Lovelace dashboard card (compact & expanded layouts) with a visual card editor.
+> [!WARNING]
+> **Never block permanent vents, air bricks or flues that serve a boiler, fire or stove.** They supply combustion air and remove fumes. Blocking them can cause fatal carbon monoxide poisoning. Ask a qualified engineer before draught-proofing a home with combustion appliances, and fit a carbon monoxide alarm.
 
-## Installation
-
-### HACS (Custom Repository)
-
-1. Open **HACS** in Home Assistant.
-2. Open the overflow menu (⋮) → **Custom repositories**.
-3. Add `https://github.com/critictidier/co2-ach-monitor` with category **Integration**.
-4. Install **CO2 ACH Monitor** and restart Home Assistant.
-5. Go to **Settings → Devices & services → Add integration** and search for **CO2 ACH Monitor**.
-
-### Manual
-
-Copy `custom_components/co2_ach_monitor` into your Home Assistant `config/custom_components/` directory and restart Home Assistant.
-
-## Configuration
-
-The UI config flow guides you through:
-
-1. **Building settings:** name, outdoor CO₂ sensor (or default baseline in `ppm`, default `420`), daily CO₂ production (`L/day`) plus Low/High sensitivity bounds, averaging window (`days`), and optional wind speed, indoor temperature, outdoor temperature, and design `ΔT` (`K`).
-2. **Rooms / Zones:** add one or more CO₂ sensors (`device_class: carbon_dioxide`), each with its room volume (`m³`) and optional occupancy and window/door binary sensors to filter out occupied or open-window periods.
-
-All building settings and rooms can be edited at any time via **Configure** (Options Flow).
-
-## Entities & Services
-
-### Building entities
-- `sensor.<building>_decay_ach` (`1/h`) — median clean decay ACH across qualifying windows
-- `sensor.<building>_average_ach` (`1/h`) — Michael de Podesta volume-weighted average ACH (with sensitivity bounds in attributes)
-- `sensor.<building>_weighted_mean_co2` (`ppm`) — volume-weighted building mean CO₂
-- `sensor.<building>_ventilation_heat_loss_coefficient` (`W/K`) — `0.336 × ACH × V`
-- `sensor.<building>_ventilation_heat_loss` (`W`) — ventilation heat loss at measured or design `ΔT`
-- `number.<building>_daily_co2_production` (`L/day`) — adjustable household CO₂ generation rate
-
-### Per-room entities
-- `sensor.<room>_decay_ach` (`1/h`) — room decay ACH with fitted baseline, `R²`, and window details
-- `sensor.<room>_mean_co2` (`ppm`) — room mean CO₂ over the averaging window
-
-### Services
-- `co2_ach_monitor.refresh_analysis` — trigger an immediate Recorder refresh
-- `co2_ach_monitor.analyze_decay` — run an on-demand exponential decay fit (optionally with `refine: true`) over a specified time range and return structured results
-
-## Dashboard Card
-
-Add via the visual card picker (**CO2 ACH Monitor**) or YAML:
-
-```yaml
-type: custom:co2-ach-card
-layout: compact # compact | expanded
-mode: decay     # decay | average (expanded layout)
-design_delta_t: 23
-```
+- **Heat-recovery ventilation (MVHR):** ACH counts all fresh air, including air that passed through the heat exchanger. The displayed heat loss ignores recovered heat, so it is too high for these homes.
+- **One sensor is one location:** a single reading rarely represents a whole house. Open doors, closed bedrooms and sensor position all change the result.
+- **The Average method is an estimate:** it depends on how much CO₂ you say people exhale. Check its ranges, not only the central number.
+- **CO₂ is a guide to fresh air only.** It does not detect carbon monoxide, damp, radon or other pollutants.
 
 ## Documentation
 
-- [Design specification](docs/design-spec.md) (with interactive HTML mockups under `docs/mockups/`)
-- [WebSocket API contract](docs/api-contract.md)
+- [Understanding your results](docs/understanding-results.md): what each number means and when to trust it
+- [Setup guide](docs/setup.md): every field, recipes and troubleshooting
+- [User guide](docs/user-guide.md): every screen, the dashboard card, entities and actions
+- [WebSocket API contract](docs/api-contract.md): for developers
 
-## Development
+## Credits and license
 
-```bash
-pytest
-ruff check .
-```
+The method comes from [OpenEnergyMonitor](https://docs.openenergymonitor.org/heatpumps/measuring_ach_with_co2.html) and [Michael de Podesta's averaging approach](https://protonsforbreakfast.wordpress.com/2021/06/06/estimating-rates-of-air-change-in-homes). CO₂ generation rates come from [Persily and de Jonge, 2017](https://doi.org/10.1111/ina.12383). This is an independent project.
 
-## References
-
-- [OpenEnergyMonitor — Measuring air change rates with CO₂ sensors](https://docs.openenergymonitor.org/heatpumps/measuring_ach_with_co2.html)
-- Michael de Podesta — *Estimating rates of air change in homes*
-- Persily A., de Jonge L. (2017), *Carbon dioxide generation rates for building occupants*, Indoor Air 27:868–879
+Licensed under the [GNU General Public License v3.0](LICENSE). To run the checks, use `pytest` and `ruff check .`. The browser tests need Node 22 or newer and Chrome.

@@ -38,7 +38,31 @@ export function panelView(p) {
 function body(p) {
   if (p.unconfigured) return setupCard(p);
   if (!p.config) return p.error ? "" : `<div class="wait" data-key="boot" style="height:320px" role="status" aria-label="Loading"><div class="spinner"></div></div>`;
-  return toolbar(p) + { decay, average, occupants }[p.mode](p);
+  return toolbar(p) + coverageNotice(p) + { decay, average, occupants }[p.mode](p);
+}
+
+/** One small room without a whole-home volume: the building figures probably cover too little air. */
+function coverageNotice(p) {
+  const { fmt, config } = p;
+  if (!config.partial_coverage_warning) return "";
+  return `<div class="alert info" role="note" data-key="coverage">${icon("information-outline")}<span><b>Results cover ${volumeText(fmt, config.effective_volume_m3)} only.</b> Average ACH and building heat loss use the volume of your one monitored room. If its sensor represents the whole home, ${
+    p.isAdmin ? "enter" : "ask an administrator to enter"
+  } <b>Whole-home air volume</b> in Settings.</span>${p.isAdmin ? '<button class="btn text sm" data-act="settings">Open settings</button>' : ""}</div>`;
+}
+
+const volumeText = (fmt, volume) => `${fmt.num(volume, volume % 1 ? 1 : 0)} m³`;
+
+const coverageText = ({ fmt, config }) =>
+  `${volumeText(fmt, config.building_volume_m3)} building · ${volumeText(fmt, config.room_volume_total_m3)} monitored`;
+
+/** Where the outdoor level comes from. Coverage is rounded down so 24.9% never reads as enough. */
+function baselineText({ fmt, config }, data) {
+  const configured = Boolean(config.outdoor_co2_entity);
+  if (!data) return configured ? "Loading…" : `Fallback ${fmt.num(config.baseline_ppm)} ppm`;
+  const level = `${fmt.num(data.baseline_ppm)} ppm`;
+  const coverage = `${fmt.num(Math.floor(data.outdoor_coverage_pct ?? 0))}% coverage`;
+  if (data.baseline_source === "outdoor_sensor") return `${level} · Outdoor sensor (${coverage})`;
+  return `Fallback ${level} · ${configured ? `Outdoor sensor too sparse (${coverage})` : "No outdoor sensor"}`;
 }
 
 function header(p) {
@@ -124,7 +148,6 @@ function decay(p) {
     : isNum(deltaT)
       ? `${watts(deltaT)} W at ${fmt.num(deltaT)} K mean ΔT · ${watts(design)} W at ${fmt.num(design)} K design`
       : `${watts(design)} W at ${fmt.num(design)} K design ΔT`;
-  const outdoor = data?.baseline_ppm ?? config.baseline_ppm;
   const tiles = [
     kpi(
       p.mobile ? "Air change rate" : "Decay air change rate",
@@ -137,7 +160,7 @@ function decay(p) {
       "Fitted baseline",
       "format-vertical-align-bottom",
       sum.count ? `${fmt.num(sum.baseline)}<small>ppm</small>` : none,
-      `Outdoor level is ${config.outdoor_co2_entity ? "" : "set to "}${fmt.num(outdoor)} ppm`,
+      baselineText(p, data),
       cls
     ),
     kpi(
@@ -274,12 +297,12 @@ function average(p) {
     "Total volume",
     "cube-outline",
     data ? `${fmt.num(avg.total_volume_m3)}<small>m³</small>` : none,
-    `${rooms} room${rooms === 1 ? "" : "s"} measured`
+    isNum(config.building_volume_m3) ? coverageText(p) : `${rooms} room${rooms === 1 ? "" : "s"} measured`
   )}${kpi(
     "Mean CO₂",
     "molecule-co2",
     isNum(avg?.weighted_mean_co2_ppm) ? `${fmt.num(avg.weighted_mean_co2_ppm)}<small>ppm</small>` : none,
-    "Weighted by room volume"
+    `Weighted by room volume<br>${baselineText(p, data)}`
   )}<div class="card kpi wide"><div class="kpi-h">Average air change rate${icon("air-filter")}</div><div class="v">${
     isNum(avg?.ach) ? `${fmt.num(avg.ach, 2)}<small>ACH</small>` : none
   }</div>${ranges}</div><div class="card kpi wide"><div class="kpi-h">Daily CO₂ production${icon("account-group")}</div><label class="field"><input data-field="daily" type="number" inputmode="decimal" step="10" min="1" value="${plain(p.dailyLiters(), 0)}" aria-label="Daily CO₂ production"><span>L/day</span></label>${
@@ -293,7 +316,7 @@ function average(p) {
 
 function averageRooms(p) {
   const { fmt, config } = p;
-  const volume = config.rooms.reduce((sum, room) => sum + room.volume_m3, 0);
+  const volume = config.room_volume_total_m3;
   const rows = config.rooms.map((room) => {
     const mean = p.average.data?.rooms.find((r) => r.id === room.id)?.mean_co2_ppm;
     const share = `${fmt.num((room.volume_m3 / volume) * 100, 1)}%`;
@@ -324,7 +347,7 @@ function windCard(p) {
   }
   const design = config.design_delta_t_k;
   const volume = data.total_volume_m3;
-  const rate = (spell) => averageAch(p.dailyLiters(), volume, spell.ppm, data.baseline_ppm);
+  const rate = (spell) => averageAch(p.dailyLiters(), volume, spell.ppm, spell.baseline);
   const column = (name, glyph, spell) => {
     const ach = rate(spell);
     return `<div><h3>${icon(glyph)}${name}, ${esc(fmt.days(spell.start, spell.end))}</h3><dl><dt>Wind speed</dt><dd>${fmt.num(spell.wind, 1)} m/s</dd><dt>Mean CO₂</dt><dd>${fmt.num(spell.ppm)} ppm</dd><dt>Air change rate</dt><dd>${fmt.num(ach, 2)} ACH</dd><dt>Heat loss at ${fmt.num(design)} K</dt><dd>${fmt.num(heatLoss(ach, volume, design))} W</dd></dl></div>`;
@@ -376,7 +399,7 @@ function occupants(p) {
     const ready = dirty && !s.pending && !s.error && !s.applying && isNum(total) && !outside;
     end = `<button class="btn solid end" data-act="apply" ${ready ? "" : "disabled"}>${s.applying ? "Applying…" : dirty ? "Apply to integration" : "Applied"}</button>`;
   }
-  const card = `<section class="card" data-key="schedule"><div class="card-h"><h2>Occupant schedule</h2></div><div class="prof" id="prof" data-host data-key="prof"></div>${p.mobile ? scheduleList(p) : scheduleTable(p)}<div class="adds"><button class="btn text" data-act="add-row">${icon("plus", "s")}Add time</button><button class="btn text" data-act="add-person" ${s.occupants.length >= 6 ? "disabled" : ""}>${icon("account-plus", "s")}Add person</button>${
+  const card = `<section class="card" data-key="schedule"><div class="card-h"><h2>Occupant schedule</h2>${profileToggle(p)}</div>${s.profiles ? profileHelp : ""}<div class="prof" id="prof" data-host data-key="prof"></div>${p.mobile ? scheduleList(p) : scheduleTable(p)}<div class="adds"><button class="btn text" data-act="add-row">${icon("plus", "s")}Add time</button><button class="btn text" data-act="add-person" ${s.occupants.length >= 6 ? "disabled" : ""}>${icon("account-plus", "s")}Add person</button>${
     s.error || (outside && config.can_save)
       ? `<span class="err" role="alert">${esc(s.error || "The integration accepts 100 to 5000 L/day")}</span>`
       : ""
@@ -386,10 +409,23 @@ function occupants(p) {
   return tiles + card + heatCard(p);
 }
 
-const genders = [
-  ["male", "Male"],
-  ["female", "Female"],
+/** Neutral names for the two published tables and their midpoint. The API calls this field `gender`. */
+const profiles = [
+  ["average", "Average"],
+  ["female", "Lower"],
+  ["male", "Higher"],
 ];
+
+function profileToggle(p) {
+  const { profiles: open } = p.schedule;
+  const count = p.customProfiles();
+  return `<button class="btn text sm more" data-act="profiles" aria-expanded="${open}">${p.mobile ? "Adjust CO₂ rates" : "Adjust CO₂ rate profile (match OpenEnergyMonitor)"}${
+    count && !open ? ` · ${count} adjusted` : ""
+  }${icon("chevron-down", "s")}</button>`;
+}
+
+const profileHelp =
+  '<p class="sec help" data-key="profile-help">Average suits most homes. Lower and Higher are the female and male rate tables in the OpenEnergyMonitor calculator, and Average is their midpoint.</p>';
 
 function scheduleParts(p) {
   const { fmt, config, schedule: s } = p;
@@ -397,7 +433,8 @@ function scheduleParts(p) {
   const rates = new Map(s.preview?.intervals.map((row) => [row.start, row.liters_per_hour]));
   const duplicate = (row) => s.rows.some((other) => other !== row && other.start === row.start);
   return {
-    gender: (person, i) => select(person.gender, genders, `data-field="gender" data-id="${i}"`, `Person ${i + 1} sex`),
+    profile: (person, i) =>
+      s.profiles ? select(person.gender, profiles, `data-field="profile" data-id="${i}"`, `Person ${i + 1} CO₂ rate profile`) : "",
     age: (person, i) =>
       `<label class="field"><input type="number" inputmode="decimal" min="0" max="120" value="${plain(person.age, 2)}" data-field="age" data-id="${i}" aria-label="Person ${i + 1} age"><span>yr</span></label>`,
     dropPerson: (i) =>
@@ -417,10 +454,10 @@ function scheduleParts(p) {
 function scheduleTable(p) {
   const { occupants: people, rows } = p.schedule;
   const part = scheduleParts(p);
-  return `<div class="hscroll" data-key="sched-table" tabindex="-1"><table class="sched"><thead><tr><th>From</th>${people
+  return `<div class="hscroll" data-key="sched-table" tabindex="-1"><table class="sched ${p.schedule.profiles ? "profiles" : ""}"><thead><tr><th>From</th>${people
     .map(
       (person, i) =>
-        `<th class="person"><div class="who"><span>Person ${i + 1}</span>${part.dropPerson(i)}<div class="two2">${part.gender(person, i)}${part.age(person, i)}</div></div></th>`
+        `<th class="person"><div class="who"><span>Person ${i + 1}</span>${part.dropPerson(i)}<div class="two2">${part.profile(person, i)}${part.age(person, i)}</div></div></th>`
     )
     .join("")}<th class="r">CO₂</th><th></th></tr></thead><tbody>${rows
     .map(
@@ -433,8 +470,8 @@ function scheduleTable(p) {
 function scheduleList(p) {
   const { occupants: people, rows } = p.schedule;
   const part = scheduleParts(p);
-  return `<div class="ppl" data-key="people">${people
-    .map((person, i) => `<div><span>Person ${i + 1}</span>${part.gender(person, i)}${part.age(person, i)}${part.dropPerson(i)}</div>`)
+  return `<div class="ppl ${p.schedule.profiles ? "profiles" : ""}" data-key="people">${people
+    .map((person, i) => `<div><span>Person ${i + 1}</span>${part.profile(person, i)}${part.age(person, i)}${part.dropPerson(i)}</div>`)
     .join("")}</div>${rows
     .map(
       (row, i) =>
@@ -451,9 +488,9 @@ export function heatInputs(p) {
   const measured = Boolean(data && isNum(measuredDelta(p.config, data)));
   const spell = data?.spells?.windy;
   const avg = p.averageResult()?.ach;
-  const spellAch = spell ? averageAch(p.dailyLiters(), data.total_volume_m3, spell.ppm, data.baseline_ppm) : null;
+  const spellAch = spell ? averageAch(p.dailyLiters(), data.total_volume_m3, spell.ppm, spell.baseline) : null;
   const defaults = {
-    volume: p.config.rooms.reduce((sum, room) => sum + room.volume_m3, 0),
+    volume: p.config.effective_volume_m3,
     indoor: measured ? lastValue(data.indoor_temp) : null,
     outdoor: measured ? lastValue(data.outdoor_temp) : null,
     design: p.config.design_delta_t_k,
@@ -494,7 +531,7 @@ function heatCard(p) {
   const top = Math.max(...scenarios.map((s) => s.ach || 0)) || 1;
   const field = (id, label, sub, unit, digits, step) =>
     `<label><span>${label}<span class="src">${sub}</span></span><span class="field"><input type="number" inputmode="decimal" step="${step}" value="${plain(h[id], digits)}" data-field="heat" data-id="${id}" aria-label="${label}"><span>${unit}</span></span></label>`;
-  const inputs = `<div class="in">${field("volume", "Volume", "Sum of rooms", "m³", 1, 1)}${
+  const inputs = `<div class="in">${field("volume", "Volume", isNum(p.config.building_volume_m3) ? coverageText(p) : "Sum of rooms", "m³", 1, 1)}${
     h.measured
       ? `${field("indoor", "Indoor", "Latest reading", "°C", 1, 0.5)}${field("outdoor", "Outdoor", "Latest reading", "°C", 1, 0.5)}<div class="out"><span>Current ΔT</span><span class="num">${fmt.num(now, 1)} K</span></div>`
       : ""
