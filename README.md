@@ -1,4 +1,4 @@
-<img src="https://github.com/critictidier/co2-ach-monitor/blob/main/assets/icon.svg?raw=true" width="64" height="64" alt="CO2 ACH Monitor icon">
+<img src="https://github.com/critictidier/co2-ach-monitor/blob/main/assets/icon.svg?raw=true&v=0.2.1" width="64" height="64" alt="CO2 ACH Monitor icon">
 
 # CO2 ACH Monitor for Home Assistant
 
