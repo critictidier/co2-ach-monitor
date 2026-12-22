@@ -15,7 +15,7 @@ from custom_components.co2_ach_monitor.const import STATIC_PATH
 
 SUITE = Path(__file__).parent / "frontend" / "run.mjs"
 MODULES = {path.name: path.read_text() for path in FRONTEND.glob("*.js")}
-SHARDS = 3
+SHARDS = 2 if os.environ.get("CI") else 3
 
 
 @pytest.mark.parametrize("name", [PANEL, CARD])

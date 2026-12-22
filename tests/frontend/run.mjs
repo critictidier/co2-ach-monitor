@@ -17,7 +17,7 @@ const option = (name) => (process.argv.includes(name) ? process.argv[process.arg
 const only = option("--only");
 const shots = option("--shots");
 const [shard, shards] = (option("--shard") || "1/1").split("/").map(Number);
-const PARALLEL = 3;
+const PARALLEL = Number(process.env.BROWSER_PARALLEL || (process.env.CI ? 1 : 3));
 const HOUR = 3600e3;
 const checks = [];
 const check = (name, options, run) => checks.push({ name, options, run });

@@ -46,7 +46,7 @@ export class Browser {
         "--disable-renderer-backgrounding",
         "--hide-scrollbars",
         "--force-device-scale-factor=1",
-        ...(process.env.CI ? ["--no-sandbox"] : []),
+        ...(process.env.CI ? ["--no-sandbox", "--disable-dev-shm-usage", "--disable-gpu"] : []),
         "about:blank",
       ],
       { stdio: ["ignore", "ignore", "pipe"] }
@@ -140,7 +140,7 @@ class Page {
     return result.value;
   }
 
-  async until(expression, what = expression, timeout = 10000) {
+  async until(expression, what = expression, timeout = process.env.CI ? 25000 : 10000) {
     const end = Date.now() + timeout;
     for (;;) {
       const value = await this.eval(`(() => { try { return ${expression} } catch { return false } })()`);
