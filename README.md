@@ -4,7 +4,7 @@
 
 Find out how fast air leaks through your home, and what heating it costs, using the CO₂ sensors you already have.
 
-The integration reads your sensor history, measures **air changes per hour (ACH)** and converts them to **ventilation heat loss in watts**. It is based on the [OpenEnergyMonitor CO₂ air-change-rate methodology](https://docs.openenergymonitor.org/heatpumps/measuring_ach_with_co2.html). Everything runs locally in Home Assistant.
+The integration reads your sensor history, measures **air changes per hour (ACH)** and converts them to **ventilation heat loss in watts**. It is based on the [OpenEnergyMonitor CO₂ air-change-rate methodology](https://docs.openenergymonitor.org/heatpumps/measuring_ach_with_co2.html). Runs locally by default in Home Assistant (with optional opt-in [Open-Meteo outdoor CO₂](docs/setup.md#open-meteo-air-quality)).
 
 <picture><source media="(prefers-color-scheme: dark)" srcset="https://github.com/critictidier/co2-ach-monitor/blob/main/docs/screenshots/panel-decay-desktop-dark.png?raw=true"><img alt="CO2 ACH Monitor showing CO₂ falling in six rooms after everyone leaves, with an air change rate of 0.49 ACH and heat loss of 30.5 W/K" src="https://github.com/critictidier/co2-ach-monitor/blob/main/docs/screenshots/panel-decay-desktop-light.png?raw=true"></picture>
 
@@ -105,7 +105,7 @@ The first decay result needs a period when CO₂ falls for at least two hours, s
 
 **Building**
 
-<img alt="Building form with the Outdoor CO₂ section open" src="https://github.com/critictidier/co2-ach-monitor/blob/main/docs/screenshots/setup-building.png?raw=true" width="420">
+<img alt="Building form with the three Outdoor CO₂ sources" src="https://github.com/critictidier/co2-ach-monitor/blob/main/docs/screenshots/setup-building.png?raw=true" width="420">
 
 **Room**
 

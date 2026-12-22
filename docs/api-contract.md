@@ -1,4 +1,4 @@
-# CO2 ACH Monitor WebSocket API v0.2.0
+# CO2 ACH Monitor WebSocket API v0.3.0
 
 Use `await hass.callWS(request)`. Home Assistant supplies the numeric message ID and unwraps the result. The JSON examples show the request fields and complete result shapes. Each array can contain multiple items. All commands accept an optional `entry_id` string, defaulting to the first loaded building the user can read. Pass it explicitly for subsequent calls. Only configured sources can be queried.
 
@@ -24,6 +24,7 @@ Use `await hass.callWS(request)`. Home Assistant supplies the numeric message ID
   "effective_volume_m3":50,
   "partial_coverage_warning":false,
   "baseline_ppm":420,
+  "outdoor_co2_mode":"fallback",
   "outdoor_co2_entity":null,
   "daily_co2_liters":1000,
   "daily_co2_low_liters":700,
@@ -49,9 +50,17 @@ Use `await hass.callWS(request)`. Home Assistant supplies the numeric message ID
 }
 ```
 
-Optional entity IDs are strings or null. Room IDs are opaque persistent strings. An outdoor CO₂ sensor must be distinct from all room CO₂ sensors. Here `baseline_ppm` is the configured fallback.
+Optional entity IDs are strings or null. Room IDs are opaque persistent strings. Here `baseline_ppm` is the configured fallback, initially 420 ppm. `outdoor_co2_mode` identifies the configured source, even when a particular interval uses the fallback.
 
-Both `get_config` and `get_series` return these four fields at the top level. All four also appear on building and room sensors.
+| `outdoor_co2_mode` | `outdoor_co2_entity` | Behaviour |
+| --- | --- | --- |
+| `"fallback"` | null | Default. Always use the fixed value locally. |
+| `"sensor"` | Local sensor ID | Read Recorder history. The outdoor sensor must be distinct from every room CO₂ sensor. |
+| `"open_meteo"` | null | Opt in to hourly Copernicus CAMS estimates from [Open-Meteo Air Quality](https://open-meteo.com/en/docs/air-quality-api). |
+
+Existing entries without a saved mode use `"sensor"` if an outdoor entity is set and `"fallback"` otherwise. Only `"open_meteo"` makes external requests. It sends the Home Assistant latitude and longitude rounded to two decimal places and the requested UTC dates. It queries at most the previous 90 days through today and caches results in memory for one hour. WebSocket requests cannot select a different source or location.
+
+Both `get_config` and `get_series` return these four fields at the top level. All four also appear on building and room analysis sensors.
 
 | Field | Meaning |
 | --- | --- |
@@ -73,7 +82,8 @@ Both time fields are optional. End defaults to now and start defaults to `averag
 ```json
 {
   "entry_id":"example","start_iso":"2026-01-01T00:00:00+00:00","end_iso":"2026-01-08T00:00:00+00:00",
-  "baseline_ppm":420,"baseline_source":"fallback","outdoor_coverage_pct":null,
+  "outdoor_co2_mode":"fallback","baseline_ppm":420,"baseline_source":"fallback",
+  "outdoor_coverage_pct":null,"indoor_floor_ppm":null,"baseline_offset_warning":false,
   "building_volume_m3":null,"room_volume_total_m3":50,"effective_volume_m3":50,
   "partial_coverage_warning":false,"total_volume_m3":50,
   "rooms":[{
@@ -106,12 +116,16 @@ Heat loss in watts is `0.336 × ACH × effective_volume_m3 × ΔT`. It uses Aver
 
 ### Outdoor readings and comparisons
 
-`baseline_ppm` in this response is the value used for the requested interval. It matches `average.outdoor_co2_ppm`. The following diagnostics also appear on building and room sensors.
+`baseline_ppm` in this response is the value used for the requested interval. It matches `average.outdoor_co2_ppm`. The building Average ACH sensor also exposes this value, `outdoor_co2_mode` and the following diagnostics for its configured averaging period.
 
-- `outdoor_coverage_pct` is the percentage of the interval covered by valid outdoor CO₂ states, from 0 to 100. It is null when no sensor is configured and zero when a configured sensor has no usable history.
-- `baseline_source` is `"outdoor_sensor"` at 25% coverage or more. Below 25%, or without a sensor, it is `"fallback"` and the value comes from `get_config.baseline_ppm`.
+- `outdoor_coverage_pct` is the percentage of the full interval covered by valid outdoor readings, from 0 to 100. It is null in fixed mode and zero when a selected sensor or model has no usable data, including on request failure.
+- `baseline_source` is `"outdoor_sensor"` or `"open_meteo"` when that source covers at least 25% of the interval. Otherwise it is `"fallback"` and the value comes from `get_config.baseline_ppm`.
+- `indoor_floor_ppm` is the linearly interpolated 5th percentile of numeric `weighted_co2` samples, or null with fewer than 10 readings. Each reading counts once.
+- `baseline_offset_warning` is true only when a sensor or model mean exceeds a known indoor floor by more than 15 ppm. This is a diagnostic. It does not change the baseline or the calculated ACH.
 
-Means weight each recorded state by the time until its next change or the interval end. Explicit outages end coverage. Hourly statistics extend older history.
+`outdoor_co2` contains the selected sensor or model series in ppm, even when coverage is low. It is empty in fixed mode or without readings. Means weight each recorded state by the time until its next change or the interval end. Explicit outages end coverage. Hourly statistics extend older Recorder history. Each model reading covers only its UTC hour. A partial first hour starts at the selection boundary, and a missing hour breaks the series.
+
+Only `"open_meteo"` creates `sensor.<building>_outdoor_co2` (unique ID `<entry_id>_outdoor_co2`). It reports the most recent model reading at or before now, in ppm, or unknown if none exists. Its attributes are `source: "open_meteo"`, `model: "Copernicus CAMS via Open-Meteo"` and `attribution: "Air quality data by Open-Meteo.com (Copernicus CAMS)"`. Switching to either local mode removes this entity. Credit **Air quality data by Open-Meteo.com (Copernicus CAMS)** when displaying model readings.
 
 For daily and wind comparisons, use an independent baseline for **each** day or calm or windy spell. Pass an optional `subperiods` array in `get_series`, for example `[{"start_ms":1767225600000,"end_ms":1767312000000}]`. Supply up to 400 positive-duration windows inside the request, with integer Unix milliseconds and local calendar boundaries converted to instants. Only requests including `subperiods` receive `subperiod_baselines`, in the same order. Each item contains `start_ms`, `end_ms`, `baseline_ppm`, `baseline_source` and `outdoor_coverage_pct`. The 25% rule applies independently within each window.
 

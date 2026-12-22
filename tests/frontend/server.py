@@ -121,6 +121,17 @@ def _history():
 HISTORY = _history()
 
 
+def _model(offset=0, days=HISTORY_DAYS):
+    """Hourly outdoor estimates in the shape that open_meteo.async_fetch returns."""
+    first = (NOW - timedelta(days=HISTORY_DAYS)).timestamp() * 1000
+    hourly = HISTORY["sensor.outdoor_co2"][::4]
+    return [
+        (round(first + t * 3600000), ppm + offset)
+        for t, ppm in hourly
+        if t >= (HISTORY_DAYS - days) * 24
+    ]
+
+
 def _hole(points, start, end):
     """Replace readings with one unavailable marker. Hours are counted back from NOW."""
     a, b = HISTORY_DAYS * 24 - start, HISTORY_DAYS * 24 - end
@@ -130,7 +141,7 @@ def _hole(points, start, end):
 class Coordinator:
     """The recorder-facing half of the real coordinator, over simulated history."""
 
-    def __init__(self, key, name, changes, data, scenario):
+    def __init__(self, key, name, changes, data, scenario, model=()):
         rooms = [
             {
                 "id": f"{key}-room{i}",
@@ -145,6 +156,7 @@ class Coordinator:
         ]
         self.entry = SimpleNamespace(entry_id=key)
         self.data = data
+        self.model = model
         self.scenario = scenario
         self.hass = SimpleNamespace(async_add_executor_job=self._run)
         self.config = {
@@ -155,6 +167,7 @@ class Coordinator:
             "wind_speed_entity": "sensor.wind",
             "indoor_temp_entity": "sensor.indoor",
             "outdoor_temp_entity": "sensor.outdoor",
+            "outdoor_co2_mode": "sensor" if changes.get("outdoor_co2_entity") else "fallback",
             **changes,
         }
 
@@ -189,7 +202,9 @@ class Coordinator:
             last = bisect_right(points, shift + length + 1e-9, key=lambda p: p[0])
             before = [(0, v) for _, v in points[max(0, first - 1) : first]]
             events[key] = before + [(t - shift, v) for t, v in points[first:last]]
-        result = analyze(self.config, events, start, end, fit, subperiods)
+        first_hour = start.replace(minute=0, second=0, microsecond=0).timestamp() * 1000
+        model = [p for p in self.model if first_hour <= p[0] <= end.timestamp() * 1000]
+        result = analyze(self.config, events, start, end, fit, subperiods, model)
         if fit is None:
             result["entry_id"] = self.entry.entry_id
         return result
@@ -204,7 +219,7 @@ class Coordinator:
 
 def _session(scenario):
     """Each page gets its own buildings, so saved schedules never leak between checks."""
-    changes, data = {}, dict(HISTORY)
+    changes, data, model = {}, dict(HISTORY), ()
     if scenario == "no-wind":
         changes = {"wind_speed_entity": None}
     elif scenario == "no-temps":
@@ -238,6 +253,16 @@ def _session(scenario):
         changes = {"outdoor_co2_entity": "sensor.outdoor_co2"}
         first = (HISTORY_DAYS - 3) * 24
         data["sensor.outdoor_co2"] = [p for p in data["sensor.outdoor_co2"] if p[0] >= first]
+    elif scenario.startswith("open-meteo"):
+        # An offline request returns no readings. The offset reads above the simulated rooms.
+        changes = {"outdoor_co2_mode": "open_meteo"}
+        if scenario == "open-meteo-sparse":
+            model = _model(days=3)
+        elif scenario != "open-meteo-offline":
+            model = _model(offset=30 if "offset" in scenario else 0)
+    elif scenario == "outdoor-offset":
+        changes = {"outdoor_co2_entity": "sensor.outdoor_co2"}
+        data["sensor.outdoor_co2"] = [(t, v + 30) for t, v in data["sensor.outdoor_co2"]]
     elif scenario == "profiles":
         changes = {
             "occupants": [{"gender": "male", "age": 38}, {"gender": "female", "age": 38}],
@@ -245,7 +270,7 @@ def _session(scenario):
         }
     elif scenario == "fortnight":
         changes = {"averaging_days": 14}
-    coordinators = {"house": Coordinator("house", "House", changes, data, scenario)}
+    coordinators = {"house": Coordinator("house", "House", changes, data, scenario, model)}
     if scenario in ("one-room", "one-room-reader"):
         coordinators["house"].config["rooms"] = coordinators["house"].config["rooms"][:1]
     if scenario == "no-rooms":
@@ -259,7 +284,7 @@ def _session(scenario):
         coordinators["annexe"] = Coordinator("annexe", "Garden annexe", {}, data, scenario)
         coordinators["annexe"].config["rooms"] = coordinators["annexe"].config["rooms"][:1]
     user = SimpleNamespace(
-        is_admin=scenario not in ("non-admin", "one-room-reader"),
+        is_admin=scenario not in ("non-admin", "one-room-reader", "open-meteo-offset-reader"),
         permissions=SimpleNamespace(check_entity=lambda entity_id, policy: True),
     )
     entries = {} if scenario == "no-entry" else coordinators

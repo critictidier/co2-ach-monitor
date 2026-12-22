@@ -84,11 +84,31 @@ If Average is several times higher than Decay, check your inputs first. See [Ave
 The tiles state the source:
 
 - **Outdoor sensor (98% coverage):** your sensor covered at least 25% of the period, so its mean is used.
-- **Fallback 420 ppm:** there is no outdoor sensor, or its coverage was below 25%.
+- **Open-Meteo model (100% coverage):** you selected Open-Meteo, and its hourly estimates covered at least 25% of the period.
+- **Fallback 420 ppm:** you use the fixed value, or the selected source covered less than 25%. The tile gives the reason.
 
-The rule applies separately to each day and to each calm or windy spell. One period can use the sensor while another uses the fallback.
+The rule applies separately to each day and to each calm or windy spell. One period can use the sensor or model while another uses the fallback.
 
 An error in the outdoor level matters most when indoor CO₂ is low. At an average of 520 ppm, a 20 ppm error changes the Average rate by about 20%. At 1000 ppm it changes it by about 3%.
+
+### The Open-Meteo model
+
+Open-Meteo supplies estimates from the Copernicus Atmosphere Monitoring Service (CAMS), a computer model of the atmosphere. One grid cell is about 11 km wide. The model follows regional and seasonal changes, but not the traffic, trees or chimneys around your home.
+
+It also knows nothing about your sensors. Average ACH depends on the **difference** between indoor and outdoor CO₂. If your indoor sensor reads 25 ppm low, a correct outdoor value still gives a difference that is 25 ppm too small, and an ACH that is too high. An outdoor sensor calibrated side by side with your indoor sensors avoids this, because shared errors cancel out.
+
+### When the outdoor level reads higher than indoors
+
+An empty, well-aired home settles close to the outdoor level but does not stay below it. The integration therefore compares two numbers:
+
+- `baseline_ppm`: the mean from your outdoor sensor or the model.
+- `indoor_floor_ppm`: your lowest indoor readings. It is the level that 5% of the weighted indoor readings fall below, so a single bad reading does not count.
+
+A baseline more than 15 ppm above the floor triggers a notice. The margin allows for normal changes in outdoor CO₂ during the day. For example, an outdoor level of 450 ppm with an indoor floor of 425 ppm is 25 ppm apart, so the notice appears. The usual cause is an indoor sensor that has drifted low, or an outdoor source that reads high for your location.
+
+The notice does not change any result. The opposite case is normal: in an occupied home the floor often stays well above the outdoor level. So no notice does not prove that your sensors are accurate.
+
+**Refine** in the Decay view fits its own baseline, so a constant offset hardly affects it. See [what to do about the notice](setup.md#the-panel-says-the-outdoor-level-reads-higher-than-indoors).
 
 ## Physical limits
 

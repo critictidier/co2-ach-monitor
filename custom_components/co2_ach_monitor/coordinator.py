@@ -1,4 +1,4 @@
-"""Read local Recorder history and hourly statistics for one building."""
+"""Read Recorder history and, only when selected, hourly outdoor estimates."""
 
 import logging
 from datetime import UTC, datetime, timedelta
@@ -11,6 +11,7 @@ from homeassistant.util.unit_conversion import SpeedConverter, TemperatureConver
 from .analysis import analyze
 from .co2_production import scaled_production_bounds
 from .const import DOMAIN, GATES, PRODUCTION_MAX, PRODUCTION_MIN, settings, source_ids
+from .open_meteo import async_fetch
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -130,8 +131,15 @@ class AnalysisCoordinator(DataUpdateCoordinator):
         events = await get_instance(self.hass).async_add_executor_job(
             _read_history, self.hass, config, start, end
         )
+        model_points = ()
+        if config["outdoor_co2_mode"] == "open_meteo":
+            # Include the hour already in progress at the left selection handle.
+            first_hour = start.replace(minute=0, second=0, microsecond=0)
+            model_points = await async_fetch(
+                self.hass, round(first_hour.timestamp() * 1000), round(end.timestamp() * 1000)
+            )
         result = await self.hass.async_add_executor_job(
-            analyze, config, events, start, end, fit, subperiods
+            analyze, config, events, start, end, fit, subperiods, model_points
         )
         if fit is None:
             result["entry_id"] = self.entry.entry_id

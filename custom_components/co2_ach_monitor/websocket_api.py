@@ -38,12 +38,12 @@ def _timestamp(value):
 
 
 async def analyze_range(coordinator, request, fit=False):
-    """Share date validation and fits with service calls."""
+    """Use the coordinator's configured outdoor source for charts and manual fits."""
     return await coordinator.async_analyze(
         _timestamp(request.get("start_iso")),
         _timestamp(request.get("end_iso")),
-        request if fit else None,
-        request.get("subperiods"),
+        fit=request if fit else None,
+        subperiods=request.get("subperiods"),
     )
 
 

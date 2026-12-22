@@ -95,15 +95,21 @@ async def async_setup_entry(hass, entry):
     coordinator = AnalysisCoordinator(hass, entry)
     await coordinator.async_config_entry_first_refresh()
     entry.runtime_data = coordinator
-    # Remove only obsolete room entities belonging to this entry.
+    # Only remove obsolete entities belonging to this entry.
     registry = er.async_get(hass)
-    room_ids = {r["id"] for r in coordinator.config["rooms"]}
+    config = coordinator.config
+    room_ids = {r["id"] for r in config["rooms"]}
     prefix = f"{entry.entry_id}_room_"
     for entity in er.async_entries_for_config_entry(registry, entry.entry_id):
-        if (
+        obsolete_room = (
             entity.unique_id.startswith(prefix)
             and entity.unique_id[len(prefix) :].partition("_")[0] not in room_ids
-        ):
+        )
+        obsolete_outdoor = (
+            entity.unique_id == f"{entry.entry_id}_outdoor_co2"
+            and config["outdoor_co2_mode"] != "open_meteo"
+        )
+        if obsolete_room or obsolete_outdoor:
             registry.async_remove(entity.entity_id)
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
     state = hass.data[DOMAIN]

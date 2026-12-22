@@ -5,9 +5,11 @@ STATIC_PATH = "/co2_ach_monitor_static"
 PANEL_PATH = "co2-ach-monitor"
 # HA history palette, in the order used by the sidebar and card.
 COLORS = ("#4269D0", "#D06800", "#009F82", "#A463F2", "#C99000", "#E43872")
+OUTDOOR_CO2_MODES = ("fallback", "sensor", "open_meteo")
 
 DEFAULTS = {
     "building_volume_m3": None,
+    "outdoor_co2_mode": "fallback",
     "baseline_ppm": 420.0,
     "daily_co2_liters": 1000.0,
     "daily_co2_low_liters": 700.0,
@@ -32,7 +34,13 @@ PRODUCTION_MAX = 5000
 
 def settings(entry):
     """Options include explicit nulls for cleared optional inputs."""
-    return {**DEFAULTS, **dict.fromkeys(SOURCES), **entry.data, **entry.options}
+    saved = {**entry.data, **entry.options}
+    config = {**DEFAULTS, **dict.fromkeys(SOURCES), **saved}
+    if "outdoor_co2_mode" not in saved and config["outdoor_co2_entity"]:
+        config["outdoor_co2_mode"] = "sensor"
+    if config["outdoor_co2_mode"] != "sensor":
+        config["outdoor_co2_entity"] = None
+    return config
 
 
 def source_ids(config):

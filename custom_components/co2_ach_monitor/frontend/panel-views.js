@@ -38,7 +38,7 @@ export function panelView(p) {
 function body(p) {
   if (p.unconfigured) return setupCard(p);
   if (!p.config) return p.error ? "" : `<div class="wait" data-key="boot" style="height:320px" role="status" aria-label="Loading"><div class="spinner"></div></div>`;
-  return toolbar(p) + coverageNotice(p) + { decay, average, occupants }[p.mode](p);
+  return toolbar(p) + coverageNotice(p) + offsetNotice(p) + { decay, average, occupants }[p.mode](p) + modelCredit(p);
 }
 
 /** One small room without a whole-home volume: the building figures probably cover too little air. */
@@ -50,6 +50,27 @@ function coverageNotice(p) {
   } <b>Whole-home air volume</b> in Settings.</span>${p.isAdmin ? '<button class="btn text sm" data-act="settings">Open settings</button>' : ""}</div>`;
 }
 
+/** The outdoor level reads above the lowest indoor readings, so one of the two sources is probably off. */
+function offsetNotice(p) {
+  const { fmt, config } = p;
+  const data = p[p.mode]?.data;
+  if (!data?.baseline_offset_warning) return "";
+  const source = data.baseline_source === "open_meteo" ? "The Open-Meteo model" : "Your outdoor sensor";
+  const fix =
+    config.baseline_ppm < data.baseline_ppm
+      ? `, or ${p.isAdmin ? "switch" : "ask an administrator to switch"} <b>Outdoor CO₂ source</b> to the fixed fallback (${fmt.num(config.baseline_ppm)} ppm)`
+      : "";
+  return `<div class="alert info warn" role="note" data-key="offset">${icon("alert-circle-outline")}<span><b>${source} (${fmt.num(data.baseline_ppm)} ppm) reads higher than your lowest indoor readings (${fmt.num(data.indoor_floor_ppm)} ppm).</b> This can inflate Average ACH. Check the calibration of your indoor sensor${config.rooms.length === 1 ? "" : "s"} outdoors${fix}. <b>Refine</b> in the Decay view fits its own baseline.</span>${p.isAdmin ? '<button class="btn text sm" data-act="settings">Open settings</button>' : ""}</div>`;
+}
+
+/** Credit required wherever model readings contribute, including to single days of a fallback period. */
+function modelCredit(p) {
+  const data = p[p.mode]?.data;
+  return data?.outdoor_co2_mode === "open_meteo" && hasData(data.outdoor_co2)
+    ? '<p class="src" data-key="credit">Air quality data by Open-Meteo.com (Copernicus CAMS)</p>'
+    : "";
+}
+
 const volumeText = (fmt, volume) => `${fmt.num(volume, volume % 1 ? 1 : 0)} m³`;
 
 const coverageText = ({ fmt, config }) =>
@@ -57,12 +78,17 @@ const coverageText = ({ fmt, config }) =>
 
 /** Where the outdoor level comes from. Coverage is rounded down so 24.9% never reads as enough. */
 function baselineText({ fmt, config }, data) {
-  const configured = Boolean(config.outdoor_co2_entity);
-  if (!data) return configured ? "Loading…" : `Fallback ${fmt.num(config.baseline_ppm)} ppm`;
+  if (!data) return config.outdoor_co2_mode === "fallback" ? `Fallback ${fmt.num(config.baseline_ppm)} ppm` : "Loading…";
   const level = `${fmt.num(data.baseline_ppm)} ppm`;
-  const coverage = `${fmt.num(Math.floor(data.outdoor_coverage_pct ?? 0))}% coverage`;
-  if (data.baseline_source === "outdoor_sensor") return `${level} · Outdoor sensor (${coverage})`;
-  return `Fallback ${level} · ${configured ? `Outdoor sensor too sparse (${coverage})` : "No outdoor sensor"}`;
+  const covered = Math.floor(data.outdoor_coverage_pct ?? 0);
+  const percent = `${fmt.num(covered)}%`;
+  if (data.baseline_source === "outdoor_sensor") return `${level} · Outdoor sensor (${percent} coverage)`;
+  if (data.baseline_source === "open_meteo") return `${level} · Open-Meteo model (${percent} coverage)`;
+  const reason = {
+    sensor: `Outdoor sensor too sparse (${percent} coverage)`,
+    open_meteo: covered ? `Open-Meteo coverage too low (${percent})` : "Open-Meteo unavailable",
+  }[data.outdoor_co2_mode];
+  return `Fallback ${level} · ${reason || "No outdoor sensor"}`;
 }
 
 function header(p) {

@@ -507,6 +507,68 @@ check("outdoor level: sparse readings fall back per period", { scenario: "outdoo
   assert.ok(days.at(-2) > 420, "recent days use the sensor");
 });
 
+check("outdoor level: Open-Meteo model with a baseline per day and spell", { scenario: "open-meteo" }, async (page, h) => {
+  const label = /4\d\d ppm · Open-Meteo model \(100% coverage\)$/;
+  assert.match((await h.texts(".kpi-s"))[1], label);
+  assert.equal(await h.text("[data-key=credit]"), "Air quality data by Open-Meteo.com (Copernicus CAMS)");
+  assert.equal(await page.eval(`!!q("[data-key=offset]")`), false);
+  await h.click('[data-act=mode][data-id="average"]');
+  await h.settle();
+  assert.match((await h.texts(".kpi-s"))[1], label);
+  assert.equal((await h.sent("get_series")).at(-1).subperiods.length, 31);
+  const { days, sent, spells, whole } = await page.eval(`(() => { const d = harness.elements[0].average.data;
+    return { days: d.days.map((x) => x.baseline), sent: d.subperiod_baselines.map((x) => x.baseline_ppm), spells: d.spells, whole: d.baseline_ppm } })()`);
+  assert.deepEqual(days, sent);
+  assert.ok(spells.windy.baseline < whole - 5 && spells.calm.baseline > whole + 2, "spells differ from the whole period");
+  await openOccupants(h);
+  assert.equal(await page.eval(`!!q("[data-key=credit]")`), false, "no model readings on this view");
+});
+
+check("outdoor level: Open-Meteo offline falls back", { scenario: "open-meteo-offline" }, async (page, h) => {
+  for (const mode of ["decay", "average"]) {
+    await h.click(`[data-act=mode][data-id="${mode}"]`);
+    await h.settle();
+    assert.match((await h.texts(".kpi-s"))[1], /Fallback 420 ppm · Open-Meteo unavailable$/);
+    assert.equal(await page.eval(`!!q(".alert") || !!q("[data-key=credit]")`), false);
+  }
+});
+
+check("outdoor level: sparse Open-Meteo readings state their coverage", { scenario: "open-meteo-sparse" }, async (page, h) => {
+  await h.click('[data-act=mode][data-id="average"]');
+  await h.settle();
+  assert.match((await h.texts(".kpi-s"))[1], /Fallback 420 ppm · Open-Meteo coverage too low \(10%\)$/);
+  const days = await page.eval("harness.elements[0].average.data.days.map((d) => d.baseline)");
+  assert.equal(days[0], 420);
+  assert.ok(days.at(-2) > 420, "recent days use the model");
+  assert.ok(await h.text("[data-key=credit]"), "single days still use model readings");
+});
+
+for (const [scenario, source] of [["open-meteo-offset", "The Open-Meteo model"], ["outdoor-offset", "Your outdoor sensor"]])
+  for (const [device, width] of [["desktop", 1184], ["mobile", 390]])
+    check(`outdoor level: offset notice (${scenario}, ${device})`, { scenario, width }, async (page, h, shot) => {
+      for (const mode of ["decay", "average"]) {
+        await h.click(`[data-act=mode][data-id="${mode}"]`);
+        await h.settle();
+        const { baseline_ppm: level, indoor_floor_ppm: floor } = await page.eval(`harness.elements[0].${mode}.data`);
+        assert.ok(level - floor > 15);
+        const notice = await h.text("[data-key=offset]");
+        assert.ok(notice.startsWith(`${source} (${level.toFixed(0)} ppm) reads higher than your lowest indoor readings (${floor.toFixed(0)} ppm).`), notice);
+        assert.match(notice, /inflate Average ACH.*calibration of your indoor sensors outdoors, or switch Outdoor CO₂ source to the fixed fallback \(420 ppm\)\. Refine/);
+        assert.ok((await page.eval("document.documentElement.scrollWidth")) <= width, `${mode} does not overflow`);
+        await shot(mode);
+      }
+      await openOccupants(h);
+      assert.equal(await page.eval(`!!q("[data-key=offset]")`), false);
+      await h.click('[data-act=mode][data-id="average"]');
+      await h.click("[data-key=offset] [data-act=settings]");
+      assert.equal((await page.until("harness.events.at(-1)")).path, "/config/integrations/integration/co2_ach_monitor");
+    });
+
+check("outdoor level: readers are told who can change the source", { scenario: "open-meteo-offset-reader" }, async (page, h) => {
+  assert.match(await h.text("[data-key=offset]"), /or ask an administrator to switch Outdoor CO₂ source/);
+  assert.equal(await page.eval(`!!q("[data-act=settings]")`), false);
+});
+
 /* ---------- States ---------- */
 
 check("state: no wind sensor", { scenario: "no-wind" }, async (page, h) => {

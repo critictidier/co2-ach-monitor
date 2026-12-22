@@ -14,6 +14,7 @@ from .const import (
     DEFAULTS,
     DOMAIN,
     GATES,
+    OUTDOOR_CO2_MODES,
     PRODUCTION_MAX,
     PRODUCTION_MIN,
     SOURCES,
@@ -60,6 +61,13 @@ def _co2_entity(hass, current=None):
 
 def _building_schema(hass, current=None):
     outdoor = {
+        vol.Required("outdoor_co2_mode"): selector.SelectSelector(
+            {
+                "options": list(OUTDOOR_CO2_MODES),
+                "mode": "dropdown",
+                "translation_key": "outdoor_co2_mode",
+            }
+        ),
         vol.Optional("outdoor_co2_entity"): _co2_entity(hass, current),
         vol.Required("baseline_ppm"): _number(1, 5000, "ppm"),
     }
@@ -143,9 +151,22 @@ class _Forms:
         if user_input is not None:
             values = _flatten_building(user_input)
             values["name"] = values["name"].strip()
+            mode = values["outdoor_co2_mode"]
+            if mode != "sensor":
+                values["outdoor_co2_entity"] = None
             if not values["name"]:
                 errors["name"] = "empty_name"
-            elif any(values[key] is not None and not isfinite(values[key]) for key in DEFAULTS):
+            elif mode == "sensor" and not values["outdoor_co2_entity"]:
+                errors["base"] = "missing_outdoor_sensor"
+            elif mode == "open_meteo" and (
+                self.hass.config.latitude is None or self.hass.config.longitude is None
+            ):
+                errors["base"] = "missing_ha_location"
+            elif any(
+                values[key] is not None and not isfinite(values[key])
+                for key in DEFAULTS
+                if key != "outdoor_co2_mode"
+            ):
                 errors["base"] = "invalid_number"
             elif values["daily_co2_low_liters"] > values["daily_co2_high_liters"]:
                 errors["base"] = "invalid_range"

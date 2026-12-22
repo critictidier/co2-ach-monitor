@@ -4,6 +4,7 @@ from heapq import merge
 from itertools import groupby
 from math import fsum
 from operator import itemgetter
+from statistics import quantiles
 
 from .const import GATES
 from .math_engine import (
@@ -29,18 +30,32 @@ def volume_info(config):
     }
 
 
-def outdoor_baseline(points, start, end, fallback):
+def outdoor_baseline(points, start, end, fallback, outdoor_source_type):
     """Choose a baseline independently for each selection, day or wind spell."""
     mean, covered = time_mean_and_coverage(points or [], start, end)
     duration = end - start
-    use_sensor = mean is not None and covered >= duration / 4
+    use_mean = mean is not None and covered >= duration / 4
     return {
-        "baseline_ppm": mean if use_sensor else fallback,
-        "baseline_source": "outdoor_sensor" if use_sensor else "fallback",
+        "baseline_ppm": mean if use_mean else fallback,
+        "baseline_source": outdoor_source_type if use_mean else "fallback",
         "outdoor_coverage_pct": min(100.0, 100 * covered / duration)
         if points is not None
         else None,
     }
+
+
+def _hourly_outdoor(points, start_ms, end_ms):
+    """Clip the first hour and stop each model value at the next UTC hour."""
+    result = []
+    stop = None
+    for ts, ppm in points:
+        if stop is not None and stop < ts:
+            result.append([stop, None])
+        result.append([max(start_ms, ts), ppm])
+        stop = ts + 3600000
+    if stop is not None and stop < end_ms:
+        result.append([stop, None])
+    return result
 
 
 def _synchronized(series, factors=None):
@@ -72,9 +87,12 @@ def _synchronized(series, factors=None):
     return result
 
 
-def analyze(config, data, start, end, fit=None, subperiods=None):
+def analyze(config, data, start, end, fit=None, subperiods=None, model_points=()):
     """Use elapsed hours internally and epoch milliseconds on the wire."""
     start_ms = round(start.timestamp() * 1000)
+    end_ms = round(end.timestamp() * 1000)
+    if end_ms <= start_ms:
+        raise ValueError("Selection must span at least one millisecond")
     duration = (end - start).total_seconds() / 3600
 
     def milliseconds(t):
@@ -94,8 +112,23 @@ def analyze(config, data, start, end, fit=None, subperiods=None):
     def mean(points):
         return time_mean(points, 0, duration)
 
-    outdoor = source("outdoor_co2_entity") if config.get("outdoor_co2_entity") else None
-    baseline_info = outdoor_baseline(outdoor, 0, duration, config["baseline_ppm"])
+    mode = config["outdoor_co2_mode"]
+    outdoor_wire = None
+    if mode == "open_meteo":
+        outdoor_wire = _hourly_outdoor(model_points, start_ms, end_ms)
+    elif mode == "sensor":
+        outdoor_wire = wire(source("outdoor_co2_entity"))
+
+    def baseline_for(left, right):
+        return outdoor_baseline(
+            outdoor_wire,
+            left,
+            right,
+            config["baseline_ppm"],
+            outdoor_source_type="open_meteo" if mode == "open_meteo" else "outdoor_sensor",
+        )
+
+    baseline_info = baseline_for(start_ms, end_ms)
     baseline = baseline_info["baseline_ppm"]
     wind = source("wind_speed_entity")
     rooms = config["rooms"]
@@ -119,16 +152,16 @@ def analyze(config, data, start, end, fit=None, subperiods=None):
         result["fitted_curve"] = wire(result["fitted_curve"])
         return {**result, "avg_wind_speed": mean(wind)}
 
-    outdoor_wire = wire(outdoor) if outdoor is not None else None
+    readings = [value for _, value in traces["building"] if value is not None]
+    floor = quantiles(readings, n=20, method="inclusive")[0] if len(readings) >= 10 else None
     if subperiods is not None:
         # The client knows its local calendar and the selected wind spell boundaries.
-        end_ms = round(end.timestamp() * 1000)
         baselines = []
         for period in subperiods:
             left, right = period["start_ms"], period["end_ms"]
             if not start_ms <= left < right <= end_ms:
                 raise ValueError("Subperiods must lie within the requested interval")
-            info = outdoor_baseline(outdoor_wire, left, right, config["baseline_ppm"])
+            info = baseline_for(left, right)
             baselines.append({**period, **info})
         baseline_info["subperiod_baselines"] = baselines
 
@@ -195,6 +228,13 @@ def analyze(config, data, start, end, fit=None, subperiods=None):
         "start_iso": start.isoformat(),
         "end_iso": end.isoformat(),
         "rooms": summaries,
+        "outdoor_co2_mode": mode,
+        "indoor_floor_ppm": floor,
+        "baseline_offset_warning": (
+            baseline_info["baseline_source"] in ("outdoor_sensor", "open_meteo")
+            and floor is not None
+            and baseline - floor > 15.0
+        ),
         **baseline_info,
         **volumes,
         "total_volume_m3": volume,

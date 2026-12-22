@@ -19,12 +19,14 @@
           "outdoor_co2": {
             "name": "Outdoor CO₂",
             "data": {
+              "outdoor_co2_mode": "Outdoor CO₂ source",
               "outdoor_co2_entity": "Outdoor CO₂ sensor",
               "baseline_ppm": "Fallback outdoor CO₂ (ppm)"
             },
             "data_description": {
-              "outdoor_co2_entity": "Choose a separate outdoor sensor reporting CO₂ in ppm. Its mean is used when readings cover at least 25% of the period.",
-              "baseline_ppm": "Used when no outdoor sensor is selected or coverage is too low. Start with 420 ppm if you have no local measurement."
+              "outdoor_co2_mode": "Only Open-Meteo sends data outside Home Assistant. It sends your location rounded to two decimal places and the requested dates to get hourly Copernicus CAMS estimates.",
+              "outdoor_co2_entity": "For the local sensor option, select an outdoor CO₂ sensor that reports ppm and is separate from your indoor sensors.",
+              "baseline_ppm": "Used in fixed mode or when the selected source covers less than 25% of the period. Start with 420 ppm if you have no local measurement."
             }
           },
           "weather": {
@@ -93,7 +95,9 @@
       "duplicate_room": "Choose a different room name.",
       "duplicate_sensor": "This CO₂ sensor is already assigned to a room.",
       "building_too_small": "Whole-home air volume must be at least the sum of all room volumes. Increase it, clear it or reduce the room volumes.",
-      "indoor_outdoor_conflict": "Choose a different sensor. Indoor and outdoor CO₂ readings must come from separate sensors."
+      "indoor_outdoor_conflict": "Choose a different sensor. Indoor and outdoor CO₂ readings must come from separate sensors.",
+      "missing_outdoor_sensor": "Select an outdoor CO₂ sensor or choose a different source.",
+      "missing_ha_location": "Set the Home Assistant latitude and longitude to use Open-Meteo, or choose a local source."
     }
   },
   "options": {
@@ -126,12 +130,14 @@
           "outdoor_co2": {
             "name": "Outdoor CO₂",
             "data": {
+              "outdoor_co2_mode": "Outdoor CO₂ source",
               "outdoor_co2_entity": "Outdoor CO₂ sensor",
               "baseline_ppm": "Fallback outdoor CO₂ (ppm)"
             },
             "data_description": {
-              "outdoor_co2_entity": "Choose a separate outdoor sensor reporting CO₂ in ppm. Its mean is used when readings cover at least 25% of the period.",
-              "baseline_ppm": "Used when no outdoor sensor is selected or coverage is too low. Start with 420 ppm if you have no local measurement."
+              "outdoor_co2_mode": "Only Open-Meteo sends data outside Home Assistant. It sends your location rounded to two decimal places and the requested dates to get hourly Copernicus CAMS estimates.",
+              "outdoor_co2_entity": "For the local sensor option, select an outdoor CO₂ sensor that reports ppm and is separate from your indoor sensors.",
+              "baseline_ppm": "Used in fixed mode or when the selected source covers less than 25% of the period. Start with 420 ppm if you have no local measurement."
             }
           },
           "weather": {
@@ -217,7 +223,9 @@
       "duplicate_room": "Choose a different room name.",
       "duplicate_sensor": "This CO₂ sensor is already assigned to a room.",
       "building_too_small": "Whole-home air volume must be at least the sum of all room volumes. Increase it, clear it or reduce the room volumes.",
-      "indoor_outdoor_conflict": "Choose a different sensor. Indoor and outdoor CO₂ readings must come from separate sensors."
+      "indoor_outdoor_conflict": "Choose a different sensor. Indoor and outdoor CO₂ readings must come from separate sensors.",
+      "missing_outdoor_sensor": "Select an outdoor CO₂ sensor or choose a different source.",
+      "missing_ha_location": "Set the Home Assistant latitude and longitude to use Open-Meteo, or choose a local source."
     }
   },
   "entity": {
@@ -242,6 +250,9 @@
       },
       "room_mean_co2": {
         "name": "{room} mean CO₂"
+      },
+      "outdoor_co2": {
+        "name": "Outdoor CO₂"
       }
     },
     "number": {
@@ -289,6 +300,15 @@
           "name": "Refine baseline",
           "description": "Optimize the baseline, starting concentration and air change rate together."
         }
+      }
+    }
+  },
+  "selector": {
+    "outdoor_co2_mode": {
+      "options": {
+        "fallback": "Fixed fallback (local only)",
+        "sensor": "Home Assistant CO₂ sensor (local)",
+        "open_meteo": "Open-Meteo Air Quality (cloud model, uses HA location)"
       }
     }
   }

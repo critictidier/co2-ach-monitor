@@ -48,6 +48,8 @@ Colours, dark mode, number format, time format and time zone follow your Home As
 
 **A blue notice about coverage** appears when the building has one room under 50 m³ and no whole-home volume. Average ACH and building heat loss then describe that room only. If the sensor stands for the whole home, enter **Whole-home air volume** in Settings.
 
+**An amber notice about the outdoor level** appears in Decay and Average when your outdoor sensor or the Open-Meteo model reads more than 15 ppm above your lowest indoor readings. This can make Average ACH too high. Check your indoor sensors outdoors, or switch to the fixed fallback. See [what to do](setup.md#the-panel-says-the-outdoor-level-reads-higher-than-indoors).
+
 ## Decay
 
 Use this view to measure how fast CO₂ falls after people leave.
@@ -61,9 +63,24 @@ The panel opens with the latest detected window already fitted.
 | Tile | Shows |
 | --- | --- |
 | **Decay air change rate** | The median ACH of all visible rooms with a usable fit. |
-| **Fitted baseline** | The median level that the curves approach. The line below shows the outdoor level and its source: `Outdoor sensor (98% coverage)` or `Fallback 420 ppm`. |
+| **Fitted baseline** | The median level that the curves approach. The line below shows the [outdoor level and its source](#outdoor-level-labels). |
 | **Fit quality** | The median R² with a Good, Fair or Poor label. |
 | **Ventilation heat loss** | W/K, then watts at the measured mean ΔT if you have both temperature sensors, and at the design ΔT. It uses the whole-home volume if you set one. |
+
+### Outdoor level labels
+
+The **Fitted baseline** tile and the **Mean CO₂** tile in the Average view use the same labels:
+
+| Label | Meaning |
+| --- | --- |
+| `436 ppm · Outdoor sensor (98% coverage)` | The mean of your outdoor sensor. |
+| `448 ppm · Open-Meteo model (100% coverage)` | The mean of the modelled hourly values. |
+| `Fallback 420 ppm · No outdoor sensor` | You use the fixed value. |
+| `Fallback 420 ppm · Outdoor sensor too sparse (10% coverage)` | Your sensor covered less than 25% of the period. |
+| `Fallback 420 ppm · Open-Meteo coverage too low (12%)` | The model covered less than 25% of the period, for example because most of it is more than 90 days ago. |
+| `Fallback 420 ppm · Open-Meteo unavailable` | No model values: the service could not be reached, or the whole period is more than 90 days ago. |
+
+When model values are used, the data credit appears at the bottom of the view.
 
 ### Chart
 
@@ -231,16 +248,21 @@ The names below assume a building called **Home** and a room called **Living roo
 | `number.home_daily_co2_production` | L/day | Editable daily production, from 100 to 5000 |
 | `sensor.home_living_room_decay_ach` | 1/h | Median of the detected decay windows in this room |
 | `sensor.home_living_room_mean_co2` | ppm | Mean CO₂ in this room |
+| `sensor.home_outdoor_co2` | ppm | The latest modelled outdoor CO₂, not an average. Created only while **Outdoor CO₂ source** is Open-Meteo Air Quality, and removed when you switch away |
+
+Air quality data by [Open-Meteo.com](https://open-meteo.com/en/docs/air-quality-api) (Copernicus CAMS).
 
 Both heat-loss sensors use Average ACH. They use Decay ACH only if no average is available.
 
-Useful attributes:
+Useful attributes. Analysis sensors are all sensors above except `sensor.home_outdoor_co2`:
 
 | Attribute | Found on | Meaning |
 | --- | --- | --- |
-| `baseline_ppm`, `baseline_source`, `outdoor_coverage_pct` | All sensors | The outdoor level, whether it came from `outdoor_sensor` or `fallback`, and the sensor's coverage |
-| `effective_volume_m3`, `building_volume_m3`, `room_volume_total_m3` | All sensors | The volume used, your whole-home setting and the sum of the rooms |
-| `partial_coverage_warning` | All sensors | `true` when one small room may be standing in for a whole home |
+| `baseline_ppm`, `baseline_source`, `outdoor_coverage_pct` | All analysis sensors | The outdoor level, whether it came from `outdoor_sensor`, `open_meteo` or `fallback`, and the source's coverage |
+| `outdoor_co2_mode` | Building Average ACH | The selected source: `fallback`, `sensor` or `open_meteo` |
+| `indoor_floor_ppm`, `baseline_offset_warning` | Building Average ACH | Your lowest indoor readings, and `true` when the outdoor level is more than 15 ppm above them |
+| `effective_volume_m3`, `building_volume_m3`, `room_volume_total_m3` | All analysis sensors | The volume used, your whole-home setting and the sum of the rooms |
+| `partial_coverage_warning` | All analysis sensors | `true` when one small room may be standing in for a whole home |
 | `window_count`, `latest_window` | Decay sensors | The number of detected windows and details of the latest one |
 | `production_ach_low`, `production_ach_high` | Average sensors | The range from your production estimates |
 | `sensor_ach_low`, `sensor_ach_high` | Average sensors | The range from sensor uncertainty |

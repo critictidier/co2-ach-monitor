@@ -15,6 +15,7 @@ import pytest
 import voluptuous as vol
 import yaml
 
+from custom_components.co2_ach_monitor import async_setup_entry
 from custom_components.co2_ach_monitor.analysis import analyze
 from custom_components.co2_ach_monitor.const import DEFAULTS, DOMAIN, SOURCES
 
@@ -39,7 +40,7 @@ def test_metadata():
     assert manifest["domain"] == DOMAIN
     assert manifest["codeowners"] == ["@critictidier"]
     assert manifest["documentation"] == "https://github.com/critictidier/co2-ach-monitor"
-    assert manifest["version"] == "0.2.1"
+    assert manifest["version"] == "0.3.0"
     assert manifest["categories"] == ["sensors.air_quality", "climate.fans_ventilation"]
     assert list(manifest) == ["domain", "name", *sorted(manifest.keys() - {"domain", "name"})]
     license_text = (ROOT / "LICENSE").read_text()
@@ -70,7 +71,13 @@ def test_translations_and_services():
     for group in setup["sections"].values():
         fields.update(group["data"])
     assert fields == {*DEFAULTS, *SOURCES, "name"}
+    assert strings["selector"]["outdoor_co2_mode"]["options"] == {
+        "fallback": "Fixed fallback (local only)",
+        "sensor": "Home Assistant CO₂ sensor (local)",
+        "open_meteo": "Open-Meteo Air Quality (cloud model, uses HA location)",
+    }
     for flow in ("config", "options"):
+        assert {"missing_outdoor_sensor", "missing_ha_location"} <= strings[flow]["error"].keys()
         for step in strings[flow]["step"].values():
             for group in (step, *step.get("sections", {}).values()):
                 if "data" in group:
@@ -88,10 +95,12 @@ def test_translations_and_services():
         "room_decay_ach",
         "decay_ach",
         "average_ach",
+        "outdoor_co2",
         "weighted_mean_co2",
         "ventilation_heat_loss_coefficient",
         "ventilation_heat_loss",
     }
+    assert strings["entity"]["sensor"]["outdoor_co2"]["name"] == "Outdoor CO₂"
     assert "daily_co2_production" in strings["entity"]["number"]
     services = yaml.safe_load((COMPONENT / "services.yaml").read_text())
     assert set(services) == set(strings["services"]) == {"refresh_analysis", "analyze_decay"}
@@ -109,7 +118,7 @@ def _load(name):
 
 
 @pytest.fixture
-def runtime(monkeypatch):
+def runtime(monkeypatch, meteo):
     """Stub only the HA interfaces at the boundary. Execute the real math and handlers."""
     modules = {}
 
@@ -165,6 +174,7 @@ def runtime(monkeypatch):
     )
     hass = SimpleNamespace(
         data={},
+        config=SimpleNamespace(latitude=0, longitude=0),
         config_entries=SimpleNamespace(
             async_update_entry=lambda entry, options: setattr(entry, "options", options)
         ),
@@ -173,7 +183,9 @@ def runtime(monkeypatch):
     entry = SimpleNamespace(
         entry_id="example", data={"name": "House", "rooms": [dict(ROOM)]}, options={}
     )
-    coordinator = _load("coordinator").AnalysisCoordinator(hass, entry)
+    module = _load("coordinator")
+    monkeypatch.setitem(sys.modules, module.__name__, module)
+    coordinator = module.AnalysisCoordinator(hass, entry)
     hass.data[DOMAIN] = {"entries": {"example": coordinator}}
     api = _load("websocket_api")
     api.register_commands(hass)
@@ -205,6 +217,7 @@ def runtime(monkeypatch):
         user=user,
         schemas=schemas,
         hass=hass,
+        stub=stub,
     )
 
 
@@ -550,3 +563,193 @@ def test_local_day_and_wind_spell_baselines(runtime):
     assert data["baseline_source"] == "fallback"
     assert data["subperiod_baselines"][0]["baseline_ppm"] == 450
     assert runtime.request("get_series", **DATES, subperiods=periods) == "invalid_input"
+
+
+@pytest.mark.parametrize("mode", ["fallback", "sensor", "open_meteo"])
+def test_source_selection_and_privacy(runtime, meteo, mode):
+    runtime.entry.data.update(outdoor_co2_entity="sensor.old")
+    runtime.entry.options.update(outdoor_co2_mode=mode)
+    runtime.raw["sensor.old"] = [state(0, 445)]
+    config = runtime.request("get_config")
+    assert config["outdoor_co2_mode"] == mode
+    assert config["outdoor_co2_entity"] == ("sensor.old" if mode == "sensor" else None)
+    meteo.get_session.assert_not_called()
+    with pytest.raises(vol.Invalid):
+        runtime.request("get_series", outdoor_co2_mode="open_meteo")
+    meteo.session.get.side_effect = TimeoutError
+    data = runtime.request("get_series", **DATES)
+    queried = runtime.db.history.get_significant_states.call_args.kwargs["entity_ids"]
+    assert ("sensor.old" in queried) == (mode == "sensor")
+    assert data["outdoor_co2_mode"] == mode
+    assert data["baseline_source"] == ("outdoor_sensor" if mode == "sensor" else "fallback")
+    assert data["outdoor_coverage_pct"] == {"fallback": None, "sensor": 100, "open_meteo": 0}[mode]
+    assert data["baseline_ppm"] == (445 if mode == "sensor" else 420)
+    assert data["indoor_floor_ppm"] is None and not data["baseline_offset_warning"]
+    if mode == "open_meteo":
+        meteo.get_session.assert_called_once_with(runtime.hass)
+    else:
+        asyncio.run(runtime.coordinator._async_update_data())
+        runtime.request("fit_decay", **DATES)
+        meteo.get_session.assert_not_called()
+
+
+def test_model_hourly_coverage_subperiods_and_manual_fits(runtime, meteo):
+    runtime.entry.options.update(outdoor_co2_mode="open_meteo", baseline_ppm=410)
+    runtime.raw[ROOM["co2_entity"]] = [state(0, 1050), state(8, 700)]
+    meteo.response.json.return_value = {
+        "hourly": {
+            "time": ["2026-01-01T00:00", "2026-01-01T01:00", "2026-01-01T06:00"],
+            "carbon_dioxide": [430, None, 470],
+        }
+    }
+    start = round(START.timestamp() * 1000)
+    hour = 3600000
+    periods = [
+        {"start_ms": start + a * hour, "end_ms": start + b * hour}
+        for a, b in [(0, 1), (1, 6), (6, 8), (0, 5)]
+    ]
+    data = runtime.request("get_series", **DATES, subperiods=periods)
+    assert data["outdoor_co2"] == [
+        [start, 430],
+        [start + hour, None],
+        [start + 6 * hour, 470],
+        [start + 7 * hour, None],
+    ]
+    assert data["outdoor_coverage_pct"] == 25
+    assert data["baseline_source"] == "open_meteo"
+    assert data["baseline_ppm"] == data["average"]["outdoor_co2_ppm"] == 450
+    rows = data["subperiod_baselines"]
+    assert [r["baseline_ppm"] for r in rows] == [430, 410, 470, 410]
+    assert [r["outdoor_coverage_pct"] for r in rows] == [100, 0, 50, 20]
+    assert [r["baseline_source"] for r in rows] == [
+        "open_meteo",
+        "fallback",
+        "open_meteo",
+        "fallback",
+    ]
+    assert runtime.request("fit_decay", **DATES)["fitted_baseline_ppm"] == 450
+    selection = {**DATES, "start_iso": "2026-01-01T00:30:00Z"}
+    sparse = runtime.request("get_series", **selection)
+    assert sparse["outdoor_co2"][0] == [start + hour // 2, 430]
+    assert sparse["baseline_source"] == "fallback"
+    assert sparse["outdoor_coverage_pct"] == 20
+    assert sparse["baseline_ppm"] == 410
+    partial = runtime.request(
+        "get_series", start_iso="2026-01-01T06:10:00Z", end_iso="2026-01-01T06:50:00Z"
+    )
+    assert partial["baseline_ppm"] == 470 and partial["outdoor_coverage_pct"] == 100
+    meteo.session.get.assert_called_once()
+
+
+@pytest.mark.parametrize(
+    ("mode", "count", "ppm", "warning"),
+    [
+        ("open_meteo", 9, 470, False),
+        ("open_meteo", 10, 470, True),
+        ("sensor", 10, 439.5, False),
+        ("sensor", 10, 439.6, True),
+        ("fallback", 10, 470, False),
+    ],
+)
+def test_indoor_floor_and_offset_threshold(runtime, meteo, mode, count, ppm, warning):
+    runtime.entry.options.update(
+        outdoor_co2_mode=mode, baseline_ppm=470, outdoor_co2_entity="sensor.yard"
+    )
+    runtime.entry.data["rooms"].append(
+        {**ROOM, "id": "other", "co2_entity": "sensor.hall", "volume_m3": 150}
+    )
+    runtime.raw["sensor.hall"] = [state(0, 430)]
+    runtime.raw[ROOM["co2_entity"]] = [state(i / 2, 390 + 40 * i) for i in range(count)]
+    runtime.raw[ROOM["co2_entity"]].append(state(6, "unavailable"))
+    runtime.raw["sensor.yard"] = [state(0, ppm)]
+    meteo.response.json.return_value = {
+        "hourly": {"time": ["2026-01-01T00:00", "2026-01-01T01:00"], "carbon_dioxide": [ppm, ppm]}
+    }
+    series = runtime.request("get_series", **DATES)
+    assert series["indoor_floor_ppm"] == (424.5 if count == 10 else None)
+    assert series["baseline_offset_warning"] is warning
+
+
+@pytest.mark.parametrize("mode", ["open_meteo", "fallback", "sensor"])
+def test_sensor_registration_attributes_and_cleanup(runtime, mode, meteo):
+    entry, hass = runtime.entry, runtime.hass
+    entry.options.update(outdoor_co2_mode=mode, outdoor_co2_entity="sensor.yard")
+    meteo.response.json.return_value = {
+        "hourly": {"time": ["2026-01-01T00:00", "2026-01-01T01:00"], "carbon_dioxide": [450, 470]}
+    }
+    runtime.raw[ROOM["co2_entity"]] = [state(i / 2, 410 + i) for i in range(10)]
+    runtime.raw["sensor.yard"] = [state(0, 440)]
+    data = runtime.request("get_series", **DATES)
+    coordinator = runtime.coordinator
+    coordinator.data = data
+    coordinator.async_config_entry_first_refresh = AsyncMock()
+    runtime.stub(
+        f"custom_components.{DOMAIN}.coordinator", AnalysisCoordinator=lambda h, e: coordinator
+    )
+    components = sys.modules["homeassistant.components"]
+    components.frontend = components.panel_custom = SimpleNamespace()
+    registry = Mock()
+    records = [
+        SimpleNamespace(entity_id="sensor.model", unique_id="example_outdoor_co2"),
+        SimpleNamespace(entity_id="sensor.keep", unique_id="example_room_room1_room_mean_co2"),
+        SimpleNamespace(entity_id="sensor.other", unique_id="other_outdoor_co2"),
+    ]
+    runtime.stub(
+        "homeassistant.helpers",
+        entity_registry=SimpleNamespace(
+            async_get=lambda h: registry,
+            async_entries_for_config_entry=lambda reg, entry_id: records,
+        ),
+    )
+    hass.config_entries.async_forward_entry_setups = AsyncMock()
+    assert asyncio.run(async_setup_entry(hass, entry))
+    if mode == "open_meteo":
+        registry.async_remove.assert_not_called()
+    else:
+        registry.async_remove.assert_called_once_with("sensor.model")
+
+    class CoordinatorEntity:
+        def __init__(self, coordinator):
+            self.coordinator = coordinator
+
+    sys.modules["homeassistant.helpers.update_coordinator"].CoordinatorEntity = CoordinatorEntity
+    runtime.stub(
+        "homeassistant.helpers.device_registry",
+        DeviceInfo=dict,
+        DeviceEntryType=SimpleNamespace(SERVICE="service"),
+    )
+    runtime.stub(
+        "homeassistant.components.sensor",
+        SensorEntity=object,
+        SensorStateClass=SimpleNamespace(MEASUREMENT="measurement"),
+        SensorDeviceClass=SimpleNamespace(CO2="carbon_dioxide", POWER="power"),
+    )
+    runtime.stub(f"custom_components.{DOMAIN}.entity", MonitorEntity=_load("entity").MonitorEntity)
+    entities = []
+    asyncio.run(_load("sensor").async_setup_entry(hass, entry, entities.extend))
+    by_id = {entity._attr_unique_id: entity for entity in entities}
+    attributes = by_id["example_average_ach"].extra_state_attributes
+    for key in (
+        "outdoor_co2_mode",
+        "baseline_source",
+        "outdoor_coverage_pct",
+        "indoor_floor_ppm",
+        "baseline_offset_warning",
+    ):
+        assert attributes[key] == data[key]
+    if mode != "open_meteo":
+        assert "example_outdoor_co2" not in by_id
+        return
+    model = by_id["example_outdoor_co2"]
+    assert model._attr_translation_key == "outdoor_co2"
+    assert model._attr_native_unit_of_measurement == "ppm"
+    assert model._attr_device_class == "carbon_dioxide"
+    assert model._attr_state_class == "measurement" and model._attr_suggested_display_precision == 0
+    assert model.native_value == 470
+    assert model.extra_state_attributes == {
+        "source": "open_meteo",
+        "model": "Copernicus CAMS via Open-Meteo",
+        "attribution": "Air quality data by Open-Meteo.com (Copernicus CAMS)",
+    }
+    coordinator.data["outdoor_co2"] = []
+    assert model.native_value is None

@@ -59,6 +59,8 @@ b, strong { font-weight: 500; }
 .alert > .ic { color: var(--error-color); }
 .alert.info { background: var(--co2-primary-tint); }
 .alert.info > .ic { color: var(--primary-color); }
+.alert.warn { background: color-mix(in srgb, var(--warning-color) 14%, var(--co2-card)); }
+.alert.warn > .ic { color: var(--warning-color); }
 .alert > span { flex: 1; min-width: 0; overflow-wrap: anywhere; }
 
 .chart { position: relative; margin: 0 8px; user-select: none; -webkit-user-select: none; }

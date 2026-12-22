@@ -3,6 +3,7 @@
 from homeassistant.components.sensor import SensorDeviceClass, SensorEntity, SensorStateClass
 
 from .entity import MonitorEntity
+from .open_meteo import latest_value
 
 # Unit, display precision, device class, path within the relevant summary.
 BUILDING = {
@@ -26,12 +27,35 @@ ROOM = {
 async def async_setup_entry(hass, entry, async_add_entities):
     coordinator = entry.runtime_data
     entities = [MonitorSensor(coordinator, key) for key in BUILDING]
+    if coordinator.config["outdoor_co2_mode"] == "open_meteo":
+        entities.append(OutdoorCO2Sensor(coordinator, "outdoor_co2"))
     entities.extend(
         MonitorSensor(coordinator, key, room)
         for room in coordinator.config["rooms"]
         for key in ROOM
     )
     async_add_entities(entities)
+
+
+class OutdoorCO2Sensor(MonitorEntity, SensorEntity):
+    """Expose the latest model reading independently of the interval baseline."""
+
+    _attr_device_class = SensorDeviceClass.CO2
+    _attr_state_class = SensorStateClass.MEASUREMENT
+    _attr_native_unit_of_measurement = "ppm"
+    _attr_suggested_display_precision = 0
+
+    @property
+    def native_value(self):
+        return latest_value(self.coordinator.data["outdoor_co2"])
+
+    @property
+    def extra_state_attributes(self):
+        return {
+            "source": "open_meteo",
+            "model": "Copernicus CAMS via Open-Meteo",
+            "attribution": "Air quality data by Open-Meteo.com (Copernicus CAMS)",
+        }
 
 
 class MonitorSensor(MonitorEntity, SensorEntity):
@@ -90,6 +114,12 @@ class MonitorSensor(MonitorEntity, SensorEntity):
         elif self.path[0] == "average":
             attributes.update(data["average"])
             attributes["daily_co2_liters"] = self.coordinator.config["daily_co2_liters"]
+            if self.key == "average_ach":
+                attributes.update(
+                    outdoor_co2_mode=data["outdoor_co2_mode"],
+                    indoor_floor_ppm=data["indoor_floor_ppm"],
+                    baseline_offset_warning=data["baseline_offset_warning"],
+                )
         elif self.path[0] == "heat_loss":
             attributes.update(data["heat_loss"])
         return attributes

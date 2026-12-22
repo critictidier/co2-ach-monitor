@@ -39,7 +39,7 @@ Do not subtract furniture. An error of a few percent is small next to the other 
 
 Go to **Settings → Devices & services → Add integration** and choose **CO2 ACH Monitor**.
 
-<img src="screenshots/setup-building.png" width="460" alt="Building form with name, daily CO₂ production, whole-home air volume and the open Outdoor CO₂ section">
+<img src="screenshots/setup-building.png" width="460" alt="Building form with name, daily CO₂ production, whole-home air volume and the Outdoor CO₂ source list showing its three options">
 
 ### Main settings
 
@@ -55,8 +55,30 @@ Whole-home air volume is used for Average ACH and all building heat-loss figures
 
 | Field | Default | What to enter |
 | --- | --- | --- |
-| **Outdoor CO₂ sensor** | None | A sensor that measures outdoor air in ppm. It cannot also be used for a room. Its mean is used when readings cover at least 25% of the period. |
-| **Fallback outdoor CO₂ (ppm)** | 420 | Used without an outdoor sensor or when its coverage is too low. Keep 420 unless you have a reliable local value. |
+| **Outdoor CO₂ source** | Fixed fallback (local only) | Where the outdoor level comes from. See the options below. |
+| **Outdoor CO₂ sensor** | None | Needed only for the sensor option. Select a sensor that measures outdoor air in ppm. It cannot also be used for a room. |
+| **Fallback outdoor CO₂ (ppm)** | 420 | Used by the fixed option, and whenever the selected source covers less than 25% of a period. Keep 420 unless you have a reliable local value. |
+
+| Outdoor CO₂ source | Choose it when |
+| --- | --- |
+| **Fixed fallback (local only)** | You have no trusted outdoor sensor. This suits most homes. |
+| **Home Assistant CO₂ sensor (local)** | You have a well-placed, calibrated outdoor sensor. |
+| **Open-Meteo Air Quality (cloud model, uses HA location)** | You want the outdoor level to follow regional changes and accept an online service. |
+
+#### Open-Meteo Air Quality
+
+This option is off unless you select it. It is the only one that sends data outside Home Assistant.
+
+- **What is sent:** your Home Assistant latitude and longitude, rounded to 2 decimal places (about 1.1 km), and the dates needed. No sensor readings are sent. As with any web request, the service also sees your IP address.
+- **Account:** none, and no API key. The free service is for [non-commercial use](https://open-meteo.com/en/terms), which includes home automation at home.
+- **Refresh:** results are kept in memory for 1 hour.
+- **History:** the last 90 days are available straight away. Earlier dates use the fallback.
+- **Offline:** the integration uses your fallback value and tries again later. The panel then shows `Open-Meteo unavailable`.
+- **Extra entity:** `sensor.<building>_outdoor_co2` shows the latest modelled value. It exists only while this option is selected.
+
+If the form asks for a location, set it under **Settings → System → General**.
+
+Air quality data by [Open-Meteo.com](https://open-meteo.com/en/docs/air-quality-api) (Copernicus CAMS). See [what the model can and cannot tell you](understanding-results.md#the-open-meteo-model).
 
 ### Weather and temperature
 
@@ -151,11 +173,11 @@ Two sensors in one open-plan space can share it. Give each one half of the volum
 
 ### Without an outdoor CO₂ sensor
 
-Leave the sensor blank and keep the fallback of 420 ppm. This is fine for most homes. To check the value, place an indoor sensor outdoors in a sheltered spot for an hour, if its specifications allow that.
+Keep **Fixed fallback (local only)** and 420 ppm. This is fine for most homes. [Open-Meteo Air Quality](#open-meteo-air-quality) is an optional alternative. To check the value, place an indoor sensor outdoors in a sheltered spot for an hour, if its specifications allow that.
 
 ### With an outdoor CO₂ sensor
 
-Select it under **Outdoor CO₂** and keep a sensible fallback for outages. Read the [placement and calibration advice](understanding-results.md#outdoor-sensors) first. A badly placed or drifting sensor gives worse results than the fallback.
+Under **Outdoor CO₂**, set the source to **Home Assistant CO₂ sensor (local)**, select your sensor and keep a sensible fallback for outages. Read the [placement and calibration advice](understanding-results.md#outdoor-sensors) first. A badly placed or drifting sensor gives worse results than the fallback.
 
 ### Homes with MVHR
 
@@ -209,10 +231,20 @@ Check these in order:
 
 1. **Air volume.** This is the most common cause. Enter the whole-home volume if you have only one or two sensors.
 2. **Daily CO₂ production.** 1000 L/day suits a family of four. Two adults who go out to work exhale roughly 500 L/day at home. Enter your own schedule and choose **Apply to integration**.
-3. **Outdoor level.** An outdoor sensor that reads too high makes the rate too high. Compare it with the 420 ppm fallback.
+3. **Outdoor level.** An outdoor sensor or model that reads too high makes the rate too high. Compare it with the 420 ppm fallback, and see [the outdoor level notice](#the-panel-says-the-outdoor-level-reads-higher-than-indoors) below.
 4. **Indoor sensors.** A sensor that has drifted low has the same effect. See [Sensors](understanding-results.md#sensors).
 5. **Missing bedrooms.** Without them, the mean misses the highest CO₂ of the day.
 6. **It may be right.** Open windows, extractor fans and windy weather all count.
+
+### The panel says the outdoor level reads higher than indoors
+
+The notice appears when your outdoor sensor or the Open-Meteo model reads more than 15 ppm above your lowest indoor readings. Indoor air should not stay below outdoor air, so one of the two is probably off. Average ACH may then be too high.
+
+1. **Check your indoor sensors.** Place them outdoors in a sheltered spot for an hour, if their specifications allow that. They should read about 420 to 450 ppm. Recalibrate any that read low.
+2. **Check your outdoor sensor,** if you use one. See [Outdoor sensors](understanding-results.md#outdoor-sensors).
+3. **Otherwise, use the fixed value.** Set **Outdoor CO₂ source** to **Fixed fallback (local only)**, then choose **Save changes**.
+
+A refined Decay fit finds its own baseline, so it is much less affected. [Why this happens](understanding-results.md#when-the-outdoor-level-reads-higher-than-indoors).
 
 ### Average ACH shows no value
 

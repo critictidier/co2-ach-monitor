@@ -294,9 +294,9 @@ class Co2AchPanel extends HTMLElement {
     slot.busy = true;
     this._render();
     try {
-      // Only the average view compares days, and only a sensor can make their baselines differ.
+      // Only the average view compares days, and a fixed outdoor level is the same for all of them.
       const days =
-        slot === this.average && this.config.outdoor_co2_entity
+        slot === this.average && this.config.outdoor_co2_mode !== "fallback"
           ? calendarDays(this.fmt, start, end)
           : undefined;
       const series = await getSeries(this._hass, this.entryId, start, end, days);
