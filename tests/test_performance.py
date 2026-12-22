@@ -153,7 +153,11 @@ def app(monkeypatch):
         spec.loader.exec_module(module)
         return module
 
-    class _FrozenDateTime(datetime):
+    class _FrozenMeta(type):
+        def __instancecheck__(cls, instance):
+            return isinstance(instance, datetime)
+
+    class _FrozenDateTime(datetime, metaclass=_FrozenMeta):
         @classmethod
         def now(cls, tz=None):
             return NOW if tz is UTC else datetime.now(tz)
