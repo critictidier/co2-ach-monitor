@@ -99,7 +99,8 @@ check("decay: loads the latest window and fits every eligible room", {}, async (
   const tiles = await h.texts(".kpi .v");
   assert.equal(tiles[0], `${ach.toFixed(2)}ACH`);
   assert.equal(tiles[3], `${(0.336 * ach * volume).toFixed(1)}W/K`);
-  assert.match((await h.texts(".kpi-s"))[3], new RegExp(`${(0.336 * ach * volume * 23).toFixed(0)} W at 23 K design`));
+  assert.match((await h.texts(".kpi-s"))[3], new RegExp(`${(0.336 * ach * volume * 23).toFixed(0)} W at 23 K design.*Excludes fabric loss$`));
+  assert.match(await page.eval(`q(".kpi:nth-child(4)").title`), /^Air-change heat loss only — excludes fabric loss/);
   assert.equal(await page.eval(`qa(".chip[aria-pressed=true][data-act=chip]").length`), 1);
   assert.match(await h.text(".chips .what"), /Detected decay windows.*Whole-building values/);
   assert.match(await h.text(".formula"), /fit: \d+ \+ \d+ · exp\(−0\.\d\d t\)/);
@@ -281,7 +282,8 @@ check("average: wind comparison finds the calm and stormy spells", {}, async (pa
   assert.equal(await page.eval(`qa(".dot.on").length`), 8);
   assert.ok((await page.eval(`qa(".dot").length`)) >= 28);
   assert.deepEqual(await h.texts(".band-label"), ["Calm", "Windy"]);
-  assert.match(await h.text(".windy .note"), /mean ΔT was \d+ K/);
+  assert.match(await h.text(".windy .note"), /mean ΔT was \d+ K, so the ventilation heat loss was \d+ W/);
+  assert.equal((await h.texts(".cmp dt")).filter((t) => t === "Vent. heat loss at 23 K").length, 2);
   await h.click('[data-act=range][data-id="7d"]');
   await sleep(30);
   await h.settle();
@@ -432,6 +434,11 @@ check("occupants: invalid and out-of-range schedules cannot be applied", {}, asy
 check("heat loss: scenarios follow the formula and the editable inputs", {}, async (page, h) => {
   await openOccupants(h);
   const rows = await page.eval(`qa(".calc tbody tr").map((r) => [...r.cells].slice(0, 5).map((c) => parseFloat(c.textContent)))`);
+  assert.equal(
+    await h.text("[data-key=heat] .card-h .src"),
+    "Air-change loss only — add fabric loss (walls, roof, windows, floor) for total house heat loss."
+  );
+  assert.match(await h.text("[data-key=heat] .note"), /adds \d+ W of ventilation heat loss over the average rate/);
   const names = await h.texts(".calc td:first-child b");
   assert.deepEqual(names, ["Decay", "Average", "Windy storm"]);
   assert.match(await h.text(".calc tbody tr:nth-child(3)"), /Windiest days, Jan 20 – 23/);
@@ -587,7 +594,7 @@ check("state: no wind sensor", { scenario: "no-wind" }, async (page, h) => {
 });
 
 check("state: no temperature sensors", { scenario: "no-temps" }, async (page, h) => {
-  assert.match((await h.texts(".kpi-s"))[3], /^\d+ W at 23 K design ΔT$/);
+  assert.match((await h.texts(".kpi-s"))[3], /^\d+ W at 23 K design ΔTExcludes fabric loss$/);
   await openOccupants(h);
   assert.doesNotMatch(await h.text(".calc"), /Indoor|Outdoor|Current ΔT|Now,/);
   assert.match(await h.text(".calc"), /W\/K.*Design, 23 K|Design, 23 K/);
@@ -768,7 +775,8 @@ check("card: compact", { query: card({}), width: 420 }, async (page, h) => {
   fits.forEach((fit) => exact(fit, FIT_KEYS));
   exact((await h.sent("get_series"))[0], ["type", "entry_id", "start_iso", "end_iso"]);
   assert.match(await h.text(".head"), /CO2 ACH MonitorFitted baseline \d+ ppm.*R² 0\.9\d\d/);
-  assert.match(await h.text(".m3"), /Decay0\.\d\dACHAverage\d\.\d\dACHHeat loss\d+\.\dW\/K\d+ W at 23 K/);
+  assert.match(await h.text(".m3"), /Decay0\.\d\dACHAverage\d\.\d\dACHVent\. heat loss\d+\.\dW\/K\d+ W at 23 K/);
+  assert.equal(await page.eval(`q(".m3 div:last-child").title`), "Ventilation (air-change) heat loss only — excludes fabric heat loss");
   assert.ok(await page.eval(`!!q("#chart .fit") && !!q("#chart .line") && !q(".seg")`));
   assert.ok(await page.eval(`window.customCards.filter((c) => c.type === "co2-ach-card").length === 1`));
   assert.deepEqual(await page.eval(`harness.elements[0].getGridOptions()`), { columns: 12, min_columns: 9, rows: "auto" });
@@ -830,8 +838,12 @@ check("editor: builds a configuration without YAML", { scenario: "buildings", qu
 
 /* ---------- Every screen in both themes and widths ---------- */
 
+/** Elements whose content is wider than their box. Cards clip, so the page width alone hides these. */
+const CUT = (selector) =>
+  `harness.elements.flatMap((_, i) => qa(${JSON.stringify(selector)}, i)).filter((el) => el.scrollWidth > el.clientWidth + 1).map((el) => el.textContent)`;
+
 for (const theme of ["light", "dark"])
-  for (const [device, width] of [["desktop", 1184], ["mobile", 390]]) {
+  for (const [device, width] of [["desktop", 1184], ["mobile", 390], ["narrow", 360]]) {
     const query = theme === "dark" ? "&dark=1" : "";
     check(`screens: panel ${device} ${theme}`, { scenario: "demo", width, height: 800, query }, async (page, h, shot) => {
       for (const mode of ["decay", "average", "occupants"]) {
@@ -839,6 +851,8 @@ for (const theme of ["light", "dark"])
         await h.settle();
         await page.mouse("mouseMoved", 1, 1, { button: "none" });
         assert.ok((await page.eval("document.documentElement.scrollWidth")) <= width, `${mode} does not overflow`);
+        assert.deepEqual(await page.eval(CUT(".kpi, .kpi-h, .card-h, .cmp dl, .calc")), [], `${mode} fits its cards`);
+        assert.doesNotMatch(await page.eval("root().querySelector('.root').textContent"), /(?<!ventilation |vent\. |house |occupants & )heat loss/i, `${mode} names the kind of heat loss`);
         assert.equal(await page.eval(`qa("svg").some((s) => s.outerHTML.includes("NaN") || s.outerHTML.includes("undefined"))`), false);
         assert.doesNotMatch(await page.eval("root().querySelector('.root').textContent"), /NaN|undefined|null|\[object/);
         await shot(mode);
@@ -847,6 +861,8 @@ for (const theme of ["light", "dark"])
     check(`screens: cards ${device} ${theme}`, { scenario: "demo", width, height: 480, query: query + card({}, { layout: "expanded" }, { layout: "expanded", mode: "average" }) }, async (page, h, shot) => {
       await page.until(`harness.elements.every((_, i) => q("#chart svg", i))`);
       assert.ok((await page.eval("document.documentElement.scrollWidth")) <= width);
+      assert.deepEqual(await page.eval(CUT(".m3 > div")), []);
+      assert.ok(await page.eval(`harness.elements.every((_, i) => q(".m3 div:last-child span", i).offsetHeight === 16)`), "the label stays on one line");
       assert.doesNotMatch(await page.eval("harness.elements.map((e) => e.shadowRoot.querySelector('ha-card').textContent).join()"), /NaN|undefined|null/);
       await shot("cards");
     });

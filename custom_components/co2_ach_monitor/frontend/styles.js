@@ -132,6 +132,7 @@ export const panelStyles = `${base}
 .card { background: var(--co2-card); border: var(--ha-card-border-width, 1px) solid var(--co2-border); border-radius: var(--ha-card-border-radius, 12px); box-shadow: var(--ha-card-box-shadow, none); min-width: 0; }
 .card-h { display: flex; align-items: center; gap: 12px; padding: 16px 16px 12px; }
 .card-h h2 { font-size: 20px; line-height: 28px; flex: 1; }
+.card-h .grow { flex: 1; min-width: 0; }
 .setup { padding: 48px 24px; display: grid; justify-items: center; gap: 12px; text-align: center; }
 .setup > .ic { width: 48px; height: 48px; color: var(--state-icon-color); }
 .setup h2 { font-size: 20px; line-height: 28px; }

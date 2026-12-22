@@ -294,12 +294,12 @@ class Co2AchCard extends HTMLElement {
         badge = `<span class="badge q ${q.cls}" title="${q.text}">${icon(q.icon)}R² ${fmt.num(sum.r2, 3)}</span>`;
       } else sub = `No decay window in the last ${fmt.num(days)} days`;
     }
-    const metric = (label, value, digits, unit, extra = "") =>
-      `<div><span class="sec">${label}</span><b>${fmt.num(value, digits)}</b><small>${unit}</small>${extra ? `<span class="sec">${extra}</span>` : ""}</div>`;
+    const metric = (label, value, digits, unit, extra = "", tip = "") =>
+      `<div${tip ? ` title="${tip}"` : ""}><span class="sec">${label}</span><b>${fmt.num(value, digits)}</b><small>${unit}</small>${extra ? `<span class="sec">${extra}</span>` : ""}</div>`;
     const loss = isNum(m.watts)
       ? `${fmt.num(m.watts)} W at ${fmt.num(m.deltaT)} K${m.fromAverage ? ", from average" : ""}`
       : "";
-    const metrics = `<div class="m3">${metric("Decay", sum?.ach, 2, "ACH")}${metric("Average", series?.average.ach, 2, "ACH")}${metric("Heat loss", m.wattsPerKelvin, 1, "W/K", loss)}</div>`;
+    const metrics = `<div class="m3">${metric("Decay", sum?.ach, 2, "ACH")}${metric("Average", series?.average.ach, 2, "ACH")}${metric("Vent. heat loss", m.wattsPerKelvin, 1, "W/K", loss, "Ventilation (air-change) heat loss only — excludes fabric heat loss")}</div>`;
     const modes = m.expanded
       ? `<div class="modes" data-key="modes"><div class="seg" role="group" aria-label="Mode">${MODES.map(
           (id) => `<button data-act="mode" data-id="${id}" aria-pressed="${m.mode === id}">${id === "decay" ? "Decay" : "Average"}</button>`

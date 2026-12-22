@@ -37,9 +37,9 @@
             },
             "data_description": {
               "wind_speed_entity": "Select a local wind sensor to compare air changes on calm and windy days.",
-              "indoor_temp_entity": "Choose a sensor typical of the heated space. Heat loss uses measured temperatures when both indoor and outdoor readings are available.",
+              "indoor_temp_entity": "Choose a sensor typical of the heated space. Ventilation heat loss uses measured temperatures when both indoor and outdoor readings are available.",
               "outdoor_temp_entity": "Choose a shaded outdoor sensor to measure the temperature difference across the building.",
-              "design_delta_t_k": "Used for design heat loss and when either temperature is missing. For example, 20 °C indoors and −3 °C outdoors give 23 K."
+              "design_delta_t_k": "Used for design ventilation heat loss and as a fallback when either temperature is missing. This covers air changes only and excludes fabric heat loss. For example, 20 °C indoors and −3 °C outdoors give 23 K."
             }
           },
           "advanced": {
@@ -163,9 +163,9 @@
             },
             "data_description": {
               "wind_speed_entity": "Select a local wind sensor to compare air changes on calm and windy days.",
-              "indoor_temp_entity": "Choose a sensor typical of the heated space. Heat loss uses measured temperatures when both indoor and outdoor readings are available.",
+              "indoor_temp_entity": "Choose a sensor typical of the heated space. Ventilation heat loss uses measured temperatures when both indoor and outdoor readings are available.",
               "outdoor_temp_entity": "Choose a shaded outdoor sensor to measure the temperature difference across the building.",
-              "design_delta_t_k": "Used for design heat loss and when either temperature is missing. For example, 20 °C indoors and −3 °C outdoors give 23 K."
+              "design_delta_t_k": "Used for design ventilation heat loss and as a fallback when either temperature is missing. This covers air changes only and excludes fabric heat loss. For example, 20 °C indoors and −3 °C outdoors give 23 K."
             }
           },
           "advanced": {

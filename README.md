@@ -2,11 +2,11 @@
 
 # CO2 ACH Monitor for Home Assistant
 
-Find out how fast air leaks through your home, and what heating it costs, using the CO₂ sensors you already have.
+Find out how fast air leaks through your home, and what heating that incoming air costs, using the CO₂ sensors you already have.
 
 The integration reads your sensor history, measures **air changes per hour (ACH)** and converts them to **ventilation heat loss in watts**. It is based on the [OpenEnergyMonitor CO₂ air-change-rate methodology](https://docs.openenergymonitor.org/heatpumps/measuring_ach_with_co2.html). Runs locally by default in Home Assistant (with optional opt-in [Open-Meteo outdoor CO₂](docs/setup.md#open-meteo-air-quality)).
 
-<picture><source media="(prefers-color-scheme: dark)" srcset="https://github.com/critictidier/co2-ach-monitor/blob/main/docs/screenshots/panel-decay-desktop-dark.png?raw=true"><img alt="CO2 ACH Monitor showing CO₂ falling in six rooms after everyone leaves, with an air change rate of 0.49 ACH and heat loss of 30.5 W/K" src="https://github.com/critictidier/co2-ach-monitor/blob/main/docs/screenshots/panel-decay-desktop-light.png?raw=true"></picture>
+<picture><source media="(prefers-color-scheme: dark)" srcset="https://github.com/critictidier/co2-ach-monitor/blob/main/docs/screenshots/panel-decay-desktop-dark.png?raw=true"><img alt="CO2 ACH Monitor showing CO₂ falling in six rooms after everyone leaves, with an air change rate of 0.49 ACH and ventilation heat loss of 30.5 W/K" src="https://github.com/critictidier/co2-ach-monitor/blob/main/docs/screenshots/panel-decay-desktop-light.png?raw=true"></picture>
 
 *Screenshots show the shipped interface with simulated readings.*
 
@@ -15,8 +15,12 @@ The integration reads your sensor history, measures **air changes per hour (ACH)
 One air change per hour means that a volume of outdoor air equal to your home's volume enters every hour and has to be heated. Most heat-loss calculations assume this number. You can measure it.
 
 ```text
-Heat loss (W) = 0.336 × ACH × volume (m³) × temperature difference (K)
+Ventilation heat loss (W) = 0.336 × ACH × volume (m³) × temperature difference (K)
 ```
+
+**Total house heat loss = Fabric heat loss (walls, roof, windows, floor) + Ventilation heat loss (measured here).**
+
+The watts shown cover **air changes only**, typically around 15–35% of the total. Add them to the fabric loss at the same temperature difference in your heat-loss survey or calculator (Heatpunk, HeatLoss.js or MCS / EN 12831).
 
 ### Size a heat pump with a measured number
 
@@ -35,9 +39,9 @@ Going from 0.8 to 0.6 ACH in a 200 m³ home saves about 13 W/K, or roughly 310 W
 
 ### See what wind costs
 
-A mild storm can cost as much heat as a hard frost. In [OpenEnergyMonitor's 185 m³ example](https://docs.openenergymonitor.org/heatpumps/measuring_ach_with_co2.html):
+A mild storm can cost as much ventilation heat as a hard frost. In [OpenEnergyMonitor's 185 m³ example](https://docs.openenergymonitor.org/heatpumps/measuring_ach_with_co2.html):
 
-| Weather | Air change rate | Heat loss |
+| Weather | Air change rate | Ventilation heat loss |
 | --- | --- | --- |
 | Storm at 9 °C outdoors, 11 K difference | 1.24 ACH | about 848 W |
 | Calm frost at −1 °C outdoors, 23 K difference | 0.6 ACH | about 858 W |
@@ -90,7 +94,7 @@ The first decay result needs a period when CO₂ falls for at least two hours, s
 
 <picture><source media="(prefers-color-scheme: dark)" srcset="https://github.com/critictidier/co2-ach-monitor/blob/main/docs/screenshots/panel-average-desktop-dark.png?raw=true"><img alt="Average view with volume, mean CO₂, sensitivity ranges and the calm and windy comparison" src="https://github.com/critictidier/co2-ach-monitor/blob/main/docs/screenshots/panel-average-desktop-light.png?raw=true"></picture>
 
-**Occupants & Heat Loss:** estimate exhaled CO₂ from a daily schedule and compare heat-loss scenarios.
+**Occupants & Heat Loss:** estimate exhaled CO₂ from a daily schedule and compare ventilation heat loss across scenarios.
 
 <picture><source media="(prefers-color-scheme: dark)" srcset="https://github.com/critictidier/co2-ach-monitor/blob/main/docs/screenshots/panel-occupants-desktop-dark.png?raw=true"><img alt="Occupant schedule for two people and the ventilation heat loss table" src="https://github.com/critictidier/co2-ach-monitor/blob/main/docs/screenshots/panel-occupants-desktop-light.png?raw=true"></picture>
 
@@ -135,7 +139,8 @@ The [setup guide](docs/setup.md) also shows the Weather and Advanced sections.
 > [!WARNING]
 > **Never block permanent vents, air bricks or flues that serve a boiler, fire or stove.** They supply combustion air and remove fumes. Blocking them can cause fatal carbon monoxide poisoning. Ask a qualified engineer before draught-proofing a home with combustion appliances, and fit a carbon monoxide alarm.
 
-- **Heat-recovery ventilation (MVHR):** ACH counts all fresh air, including air that passed through the heat exchanger. The displayed heat loss ignores recovered heat, so it is too high for these homes.
+- **Ventilation heat loss is only part of total house heat loss.** It excludes heat conducted through walls, roof, windows and floor.
+- **Heat-recovery ventilation (MVHR):** ACH counts all fresh air, including air that passed through the heat exchanger. The displayed ventilation heat loss ignores recovered heat, so it is too high for these homes.
 - **One sensor is one location:** a single reading rarely represents a whole house. Open doors, closed bedrooms and sensor position all change the result.
 - **The Average method is an estimate:** it depends on how much CO₂ you say people exhale. Check its ranges, not only the central number.
 - **CO₂ is a guide to fresh air only.** It does not detect carbon monoxide, damp, radon or other pollutants.

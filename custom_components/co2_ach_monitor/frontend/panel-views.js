@@ -15,8 +15,8 @@ import {
   timeMean,
 } from "./helpers.js";
 
-const kpi = (title, glyph, value, sub, cls = "") =>
-  `<div class="card kpi ${cls}"><div class="kpi-h">${title}${icon(glyph)}</div><div class="v">${value}</div><div class="kpi-s">${sub}</div></div>`;
+const kpi = (title, glyph, value, sub, cls = "", tip = "") =>
+  `<div class="card kpi ${cls}"${tip ? ` title="${tip}"` : ""}><div class="kpi-h">${title}${icon(glyph)}</div><div class="v">${value}</div><div class="kpi-s">${sub}</div></div>`;
 
 const swatch = (p, room) => {
   const on = !p.hiddenRooms.has(room.id);
@@ -45,7 +45,7 @@ function body(p) {
 function coverageNotice(p) {
   const { fmt, config } = p;
   if (!config.partial_coverage_warning) return "";
-  return `<div class="alert info" role="note" data-key="coverage">${icon("information-outline")}<span><b>Results cover ${volumeText(fmt, config.effective_volume_m3)} only.</b> Average ACH and building heat loss use the volume of your one monitored room. If its sensor represents the whole home, ${
+  return `<div class="alert info" role="note" data-key="coverage">${icon("information-outline")}<span><b>Results cover ${volumeText(fmt, config.effective_volume_m3)} only.</b> Average ACH and ventilation heat loss use the volume of your one monitored room. If its sensor represents the whole home, ${
     p.isAdmin ? "enter" : "ask an administrator to enter"
   } <b>Whole-home air volume</b> in Settings.</span>${p.isAdmin ? '<button class="btn text sm" data-act="settings">Open settings</button>' : ""}</div>`;
 }
@@ -197,11 +197,12 @@ function decay(p) {
       cls
     ),
     kpi(
-      p.mobile ? "Heat loss" : "Ventilation heat loss",
+      p.mobile ? "Vent. heat loss" : "Ventilation heat loss",
       "radiator",
       sum.count ? `${fmt.num(sum.wattsPerKelvin, 1)}<small>W/K</small>` : none,
-      heatSub,
-      cls
+      heatSub && `${heatSub}<span class="src">Excludes fabric loss</span>`,
+      cls,
+      "Air-change heat loss only — excludes fabric loss through walls, roof, windows, and floor"
     ),
   ];
   return `<div class="kpis">${tiles.join("")}</div>${chartCard(p, data ? windowControls(p) + chips(p) : "")}<section class="card" data-key="decay-rooms"><div class="card-h"><h2>Decay by room</h2></div>${decayRooms(p)}</section>`;
@@ -376,7 +377,7 @@ function windCard(p) {
   const rate = (spell) => averageAch(p.dailyLiters(), volume, spell.ppm, spell.baseline);
   const column = (name, glyph, spell) => {
     const ach = rate(spell);
-    return `<div><h3>${icon(glyph)}${name}, ${esc(fmt.days(spell.start, spell.end))}</h3><dl><dt>Wind speed</dt><dd>${fmt.num(spell.wind, 1)} m/s</dd><dt>Mean CO₂</dt><dd>${fmt.num(spell.ppm)} ppm</dd><dt>Air change rate</dt><dd>${fmt.num(ach, 2)} ACH</dd><dt>Heat loss at ${fmt.num(design)} K</dt><dd>${fmt.num(heatLoss(ach, volume, design))} W</dd></dl></div>`;
+    return `<div><h3>${icon(glyph)}${name}, ${esc(fmt.days(spell.start, spell.end))}</h3><dl><dt>Wind speed</dt><dd>${fmt.num(spell.wind, 1)} m/s</dd><dt>Mean CO₂</dt><dd>${fmt.num(spell.ppm)} ppm</dd><dt>Air change rate</dt><dd>${fmt.num(ach, 2)} ACH</dd><dt title="Air-change heat loss only — excludes fabric heat loss">Vent. heat loss at ${fmt.num(design)} K</dt><dd>${fmt.num(heatLoss(ach, volume, design))} W</dd></dl></div>`;
   };
   const calmAch = rate(spells.calm);
   const windyAch = rate(spells.windy);
@@ -388,8 +389,10 @@ function windCard(p) {
     const actual = isNum(inside) && isNum(outside) ? inside - outside : null;
     const at = (k) => `${fmt.num(heatLoss(windyAch, volume, k))} W`;
     note = `Air changes were ${fmt.num(windyAch / calmAch, 1)} times the calm rate in the windy period. ${
-      isNum(actual) ? `The mean ΔT was ${fmt.num(actual)} K, so the loss was ${at(actual)}. ` : ""
-    }The same wind at ${fmt.num(design)} K costs ${at(design)}.`;
+      isNum(actual)
+        ? `The mean ΔT was ${fmt.num(actual)} K, so the ventilation heat loss was ${at(actual)}. The same wind at ${fmt.num(design)} K costs ${at(design)}.`
+        : `The same wind at ${fmt.num(design)} K causes ${at(design)} of ventilation heat loss.`
+    }`;
   }
   return `${open}${title}<div class="cmp">${column("Calm", "weather-windy", spells.calm)}${column("Windy", "weather-hurricane", spells.windy)}</div><div class="scatter" id="scatter" data-host data-key="scatter" style="min-height:180px"></div>${
     note ? `<div class="note">${icon("information-outline")}<p>${note}</p></div>` : ""
@@ -579,9 +582,9 @@ function heatCard(p) {
         )
         .join("")}</tbody></table>`;
   const extra = heatLoss(h.storm - scenarios[1].ach, h.volume, h.design);
-  return `<section class="card" data-key="heat"><div class="card-h"><h2>Ventilation heat loss</h2>${p.mobile ? "" : '<span class="sec">0.336 × ACH × V × ΔT</span>'}</div><div class="calc">${inputs}${table}</div>${
+  return `<section class="card" data-key="heat"><div class="card-h"><div class="grow"><h2>Ventilation heat loss</h2><p class="src">Air-change loss only — add fabric loss (walls, roof, windows, floor) for total house heat loss.</p></div>${p.mobile ? "" : '<span class="sec">0.336 × ACH × V × ΔT</span>'}</div><div class="calc">${inputs}${table}</div>${
     isNum(scenarios[1].ach) && extra > 0
-      ? `<div class="note">${icon("information-outline")}<p>At design temperature, a windy spell needs ${fmt.num(extra)} W more heat than the average rate suggests.</p></div>`
+      ? `<div class="note">${icon("information-outline")}<p>At design temperature, a windy spell adds ${fmt.num(extra)} W of ventilation heat loss over the average rate.</p></div>`
       : ""
   }</section>`;
 }

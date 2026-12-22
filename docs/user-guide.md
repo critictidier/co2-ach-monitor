@@ -13,7 +13,7 @@
 
 ## What is saved and what is only a preview
 
-You can experiment freely in the panel. **`Refine`, edits to L/day in the Average view and edits in the Heat Loss table never change your Home Assistant sensors.**
+You can experiment freely in the panel. **`Refine`, edits to L/day in the Average view and edits in the Ventilation heat loss table never change your Home Assistant sensors.**
 
 | Action | Result |
 | --- | --- |
@@ -23,7 +23,7 @@ You can experiment freely in the panel. **`Refine`, edits to L/day in the Averag
 | Edit **Daily CO₂ production** in the Average view | Preview only |
 | Choose Low, Central or High, or edit people and activities | Preview only until you apply it |
 | **Apply to integration** | **Saved.** Stores the schedule and daily total, rescales the low and high estimates and updates the sensors |
-| Edit volume, temperatures or storm rate in the Heat Loss table | Preview only |
+| Edit volume, temperatures or storm rate in the Ventilation heat loss table | Preview only |
 | Change `number.<building>_daily_co2_production` | **Saved.** Also rescales the low and high estimates |
 | Edit settings under **Configure** | **Saved** after you choose **Save changes** |
 | Edit a dashboard card | **Saved** in that dashboard only. It never affects sensors |
@@ -46,7 +46,7 @@ Open **CO2 ACH Monitor** in the sidebar.
 
 Colours, dark mode, number format, time format and time zone follow your Home Assistant profile.
 
-**A blue notice about coverage** appears when the building has one room under 50 m³ and no whole-home volume. Average ACH and building heat loss then describe that room only. If the sensor stands for the whole home, enter **Whole-home air volume** in Settings.
+**A blue notice about coverage** appears when the building has one room under 50 m³ and no whole-home volume. Average ACH and ventilation heat loss then describe that room only. If the sensor stands for the whole home, enter **Whole-home air volume** in Settings.
 
 **An amber notice about the outdoor level** appears in Decay and Average when your outdoor sensor or the Open-Meteo model reads more than 15 ppm above your lowest indoor readings. This can make Average ACH too high. Check your indoor sensors outdoors, or switch to the fixed fallback. See [what to do](setup.md#the-panel-says-the-outdoor-level-reads-higher-than-indoors).
 
@@ -65,7 +65,7 @@ The panel opens with the latest detected window already fitted.
 | **Decay air change rate** | The median ACH of all visible rooms with a usable fit. |
 | **Fitted baseline** | The median level that the curves approach. The line below shows the [outdoor level and its source](#outdoor-level-labels). |
 | **Fit quality** | The median R² with a Good, Fair or Poor label. |
-| **Ventilation heat loss** | W/K, then watts at the measured mean ΔT if you have both temperature sensors, and at the design ΔT. It uses the whole-home volume if you set one. |
+| **Ventilation heat loss** | Air changes only, excluding fabric heat loss. The tile shows W/K and watts at the design ΔT, plus watts at the measured mean ΔT when both temperatures are available. It uses the whole-home volume if you set one. |
 
 ### Outdoor level labels
 
@@ -157,7 +157,7 @@ From 14 days upward, the main chart shows daily means.
 
 ## Occupants & Heat Loss
 
-<picture><source media="(prefers-color-scheme: dark)" srcset="screenshots/panel-occupants-desktop-dark.png"><img alt="Schedule for two people with their ages and activities, and three heat loss scenarios" src="screenshots/panel-occupants-desktop-light.png"></picture>
+<picture><source media="(prefers-color-scheme: dark)" srcset="screenshots/panel-occupants-desktop-dark.png"><img alt="Schedule for two people with their ages and activities, and three ventilation heat loss scenarios" src="screenshots/panel-occupants-desktop-light.png"></picture>
 
 ### Enter your household
 
@@ -187,7 +187,7 @@ The lists open automatically if your saved schedule already uses Lower or Higher
 
 ### Ventilation heat loss
 
-The table compares three scenarios:
+The table compares **air-change heat loss only** across three scenarios. The W/K values and watts at the current or design ΔT exclude fabric heat loss.
 
 | Scenario | Air change rate |
 | --- | --- |
@@ -209,10 +209,12 @@ Edit a dashboard, choose **Add card** and search for **CO2 ACH Monitor**. The ca
 
 | Layout | Shows |
 | --- | --- |
-| **Compact** | Decay and Average ACH, heat loss, fit quality and a small decay curve. |
+| **Compact** | Decay and Average ACH, ventilation heat loss, fit quality and a small decay curve. |
 | **Expanded, with chart** | The same figures with a larger chart and a switch between Decay and Average. |
 
-Heat loss follows the selected mode. If there is no decay window, it uses the Average rate and says **from average**. The card covers your **Averaging period** and reloads every 15 minutes. **Open full analysis** opens the panel.
+**Vent. heat loss** shows ventilation heat loss in W/K and watts at the design ΔT. In the [worked example](understanding-results.md#a-worked-example), **830 W at 23 K** covers only the heat needed to warm incoming air. It excludes fabric heat loss.
+
+The card uses the ACH from the selected mode. If there is no decay window, it uses the Average rate and says **from average**. The card covers your **Averaging period** and reloads every 15 minutes. **Open full analysis** opens the panel.
 
 ### Card options
 
@@ -243,8 +245,8 @@ The names below assume a building called **Home** and a room called **Living roo
 | `sensor.home_decay_ach` | 1/h | Median of all detected whole-building decay windows |
 | `sensor.home_average_ach` | 1/h | Average ACH, with its ranges as attributes |
 | `sensor.home_weighted_mean_co2` | ppm | Mean CO₂ weighted by room volume |
-| `sensor.home_ventilation_heat_loss_coefficient` | W/K | 0.336 × ACH × volume |
-| `sensor.home_ventilation_heat_loss` | W | Heat loss at the measured mean ΔT, or at the design ΔT without both temperatures |
+| `sensor.home_ventilation_heat_loss_coefficient` | W/K | Ventilation (air-change) heat loss per degree: 0.336 × ACH × volume (excludes fabric loss) |
+| `sensor.home_ventilation_heat_loss` | W | Ventilation heat loss at the measured mean ΔT, or at the design ΔT if either temperature is missing |
 | `number.home_daily_co2_production` | L/day | Editable daily production, from 100 to 5000 |
 | `sensor.home_living_room_decay_ach` | 1/h | Median of the detected decay windows in this room |
 | `sensor.home_living_room_mean_co2` | ppm | Mean CO₂ in this room |
@@ -252,7 +254,7 @@ The names below assume a building called **Home** and a room called **Living roo
 
 Air quality data by [Open-Meteo.com](https://open-meteo.com/en/docs/air-quality-api) (Copernicus CAMS).
 
-Both heat-loss sensors use Average ACH. They use Decay ACH only if no average is available.
+Both ventilation heat loss sensors (W/K and W) cover **air changes only**. They exclude fabric heat loss and use Average ACH unless only Decay ACH is available.
 
 Useful attributes. Analysis sensors are all sensors above except `sensor.home_outdoor_co2`:
 
@@ -267,7 +269,7 @@ Useful attributes. Analysis sensors are all sensors above except `sensor.home_ou
 | `production_ach_low`, `production_ach_high` | Average sensors | The range from your production estimates |
 | `sensor_ach_low`, `sensor_ach_high` | Average sensors | The range from sensor uncertainty |
 | `ach_low`, `ach_high` | Average sensors | Both uncertainties combined |
-| `design_watts` | Heat-loss sensors | Heat loss at the design ΔT |
+| `design_watts` | Ventilation heat loss sensors | Ventilation heat loss at the design ΔT |
 
 The numbers average several days, so they change slowly. Use them for trends and seasonal comparisons. To switch a fan on, use the live reading from your CO₂ sensor instead.
 

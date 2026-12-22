@@ -11,8 +11,8 @@ People breathe out CO₂. Outdoor air dilutes it. The speed of that dilution tel
 | **ACH** | Air changes per hour. At 0.5 ACH, outdoor air equal to half the home's volume enters every hour. Home Assistant shows the unit as `1/h`. |
 | **C_base** (fitted baseline) | The CO₂ level that a falling curve approaches, in ppm. It is usually close to the outdoor level. A clearly higher value suggests that CO₂ was still entering the room. |
 | **R²** | How closely the readings follow an ideal decay curve. 1 is a perfect match. The panel shows **Good fit** from 0.98, **Fair fit** from 0.90 and **Poor fit** below that. |
-| **W/K** | Ventilation heat loss for each degree between indoors and outdoors. |
-| **W at ΔT** | Heat loss at a given temperature difference. ΔT is indoor minus outdoor temperature in kelvin, and 1 K is the same size as 1 °C. |
+| **W/K** | Ventilation (air-change) heat loss for each degree between indoors and outdoors (excludes fabric heat loss through walls, roof, windows and floor). |
+| **W at ΔT** | Ventilation heat loss at a given temperature difference. ΔT is indoor minus outdoor temperature in kelvin, and 1 K is the same size as 1 °C. |
 
 R² describes the shape of the curve, not the accuracy of the sensor or whether a door was open. A result with a good R² can still describe the wrong space.
 
@@ -48,7 +48,11 @@ ACH = (litres per day ÷ 24) ÷ (volume × (average − outdoor) ÷ 1000)
 
 If production was really 700 to 1300 L/day, the answer lies between 0.40 and 0.75 ACH. If the sensors read 100 ppm too low or too high, it lies between 0.46 and 0.78 ACH.
 
-### 3. Heat loss
+### 3. Ventilation heat loss
+
+**Total house heat loss = Fabric heat loss + Ventilation heat loss**
+
+Heat-loss surveys often assume an air change rate. The monitor uses CO₂ dilution to estimate that rate (ACH) and calculate **only the heat needed to warm incoming air**. CO₂ readings cannot tell you how much heat passes through walls, roof, windows or floor. Calculate that fabric loss separately using each surface's U-value, area and temperature difference.
 
 ```text
 W/K = 0.336 × ACH × volume
@@ -62,13 +66,15 @@ W   = W/K × ΔT
 
 The factor 0.336 is the heat needed to warm one cubic metre of air by 1 K, in watt-hours.
 
+Suppose the survey gives **3,000 W of fabric loss** at 23 K. Using the Average row, the whole house loses about **3,000 W + 830 W = 3,830 W** at 23 K. If the survey total already includes ventilation, compare its allowance with the 830 W before making any adjustment. Adding 830 W to that total would count ventilation twice.
+
 ## Decay or average?
 
 | | Decay | Average |
 | --- | --- | --- |
 | **Question** | How fast does air change during this quiet period? | How much air change does the home have overall? |
 | **Needs** | A clear fall in CO₂, ideally over 3 to 8 hours with nobody present | Days or weeks of readings, the air volume and an estimate of exhaled CO₂ |
-| **Good for** | Comparing nights, rooms, and before with after | Heat-loss estimates for normal life, including doors and windows |
+| **Good for** | Comparing nights, rooms, and before with after | Ventilation heat loss during normal use, including opening doors and windows |
 | **Main weakness** | Describes one period, usually with windows closed | Depends directly on estimated production and volume |
 
 **They normally differ.** The Average rate includes opened windows, extractor fans and people walking in and out. Decay often captures an empty house with everything shut. A higher Average is therefore expected.
@@ -122,7 +128,7 @@ Estimate it by treating the two air flows separately:
 Effective ACH = leakage ACH + MVHR ACH × (1 − heat-recovery efficiency)
 ```
 
-Suppose a 240 m³ home measures 0.50 ACH in total and its MVHR unit supplies 84 m³/h. That is 84 ÷ 240 = 0.35 ACH, which leaves 0.15 ACH of leakage. With 85% recovery, the effective rate is 0.15 + 0.35 × 0.15 = 0.20 ACH. The real loss is about 16 W/K, not the 40 W/K shown.
+Suppose a 240 m³ home measures 0.50 ACH in total and its MVHR unit supplies 84 m³/h. That is 84 ÷ 240 = 0.35 ACH, which leaves 0.15 ACH of leakage. With 85% recovery, the effective rate is 0.15 + 0.35 × 0.15 = 0.20 ACH. The ventilation loss after heat recovery is about 16 W/K, not the 40 W/K shown.
 
 ### Open doors and air moving between rooms
 

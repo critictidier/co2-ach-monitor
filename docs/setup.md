@@ -50,7 +50,7 @@ Go to **Settings → Devices & services → Add integration** and choose **CO2 A
 | **Daily CO₂ production (L/day)** | 1000 | How much CO₂ everyone exhales at home in a day, from 100 to 5000. Keep 1000 for now and calculate it later in **Occupants & Heat Loss**. As a rough guide for a family, use 700 if everyone is out all day and 1300 if everyone stays home. |
 | **Whole-home air volume (m³)** | Blank | The full heated volume, including rooms without a sensor. Leave it blank only if your rooms together make up the whole home. It cannot be less than the sum of the room volumes. |
 
-Whole-home air volume is used for Average ACH and building heat loss. Each room's volume sets its sensor's weight in the mean CO₂.
+Whole-home air volume is used for Average ACH and ventilation heat loss. Each room's volume sets its sensor's weight in the mean CO₂.
 
 ### Outdoor CO₂
 
@@ -93,7 +93,7 @@ This section is closed at first. Select its heading to open it. The three sensor
 | **Wind speed sensor** | None | A local wind sensor. It adds the wind lane, calm and windy comparison and wind speed for each decay. Any Home Assistant speed unit works. |
 | **Indoor temperature sensor** | None | A sensor typical of the heated space. |
 | **Outdoor temperature sensor** | None | A shaded outdoor sensor. The measured temperature difference is used only when both temperature sensors have readings. |
-| **Design temperature difference (K)** | 23 | Indoor minus outdoor temperature on the coldest day you plan for, from 0 to 100 K. For example, 20 °C indoors and −3 °C outdoors give 23 K. Heat loss uses this value for design conditions and when either temperature is missing. |
+| **Design temperature difference (K)** | 23 | Indoor minus outdoor temperature on the coldest day you plan for, from 0 to 100 K. For example, 20 °C indoors and −3 °C outdoors give 23 K. Used for design ventilation heat loss and as a fallback when either temperature is missing. This covers air changes only and excludes fabric heat loss. |
 
 ### Advanced
 
@@ -202,7 +202,7 @@ Under **Outdoor CO₂**, choose **Home Assistant CO₂ sensor (local)** and keep
 ### Homes with MVHR
 
 1. Set up the home normally. ACH then shows all fresh air, both mechanical and leakage.
-2. Do not use the displayed watts as your heat loss. Apply the [MVHR calculation](understanding-results.md#heat-recovery-ventilation-mvhr).
+2. The displayed ventilation heat loss ignores recovered heat. Apply the [MVHR calculation](understanding-results.md#heat-recovery-ventilation-mvhr).
 3. Use the commissioned air flow from your installer's report, and compare periods with the same fan speed.
 
 ### Wind speed from a weather integration
