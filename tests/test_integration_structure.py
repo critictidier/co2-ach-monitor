@@ -39,7 +39,7 @@ def test_metadata():
     assert manifest["domain"] == DOMAIN
     assert manifest["codeowners"] == ["@critictidier"]
     assert manifest["documentation"] == "https://github.com/critictidier/co2-ach-monitor"
-    assert manifest["version"] == "0.2.0"
+    assert manifest["version"] == "0.2.1"
     assert manifest["categories"] == ["sensors.air_quality", "climate.fans_ventilation"]
     assert list(manifest) == ["domain", "name", *sorted(manifest.keys() - {"domain", "name"})]
     license_text = (ROOT / "LICENSE").read_text()

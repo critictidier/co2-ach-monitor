@@ -1,4 +1,10 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
-  <rect width="64" height="64" rx="14" fill="#059669"/>
-  <text x="32" y="32" dy="0.35em" text-anchor="middle" font-family="ui-sans-serif, system-ui, -apple-system, sans-serif" font-size="26" font-weight="600" fill="#ffffff">CA</text>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" role="img" aria-labelledby="t d">
+  <title id="t">CO2 ACH Monitor: Thermal Breeze House</title>
+  <desc id="d">A house cut by an exponential decay curve: warm indoor heat below, cool fresh air entering through the wall above.</desc>
+  <g stroke-width="8" stroke-linejoin="round">
+    <!-- Warm indoor side; top edge is y = 218 - 164 * exp(-(x - 18) / 70) -->
+    <path fill="#E67E22" stroke="#E67E22" d="M33.6 95.1C50.3 124.8 67 144.5 83.8 159.3C100.6 174.1 117.4 183.9 134.2 191.2C150.9 198.5 167.6 203.3 184.3 206.8C200.9 210.4 217.5 212.8 234 214.5L234 214Q234 234 214 234L42 234Q22 234 22 214L22 114Q22 104 30 97.9z"/>
+    <!-- Cool fresh-air side, with two breeze channels open to the outside wall -->
+    <path fill="#03A9F4" stroke="#03A9F4" d="M52.1 81C67.6 109.3 82.6 127.2 97.3 140.5C112 153.9 126.6 162.6 141.5 169.3C156.3 175.9 171.5 180.4 186.9 183.9C202.4 187.3 218.1 189.6 234 191.4V179.5H178A12.5 12.5 0 0 1 178 154.5H234V145.5H134A34.5 34.5 0 1 1 165.3 96.4A12.5 12.5 0 0 1 142.6 107A9.5 9.5 0 1 0 134 120.5H234L234 114Q234 104 226 97.9L140.7 32.9Q128 23.2 115.3 32.9z"/>
+  </g>
 </svg>
