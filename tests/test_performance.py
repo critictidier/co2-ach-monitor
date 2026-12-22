@@ -524,12 +524,13 @@ def test_snapshots_are_shared_bounded_and_expire(app):
 
 
 def test_uncommitted_seconds_are_not_treated_as_covered(app):
-    app.db.rows[CO2] = decay_rows(NOW - 3 * HOUR, 180)
+    now = datetime.now(UTC)
+    app.db.rows[CO2] = decay_rows(now - 3 * HOUR, 180)
     app.refresh()
     queries = app.db.queries
-    app.request("fit_decay", NOW - 2 * HOUR, NOW - MINUTE)
+    app.request("fit_decay", now - 2 * HOUR, now - MINUTE)
     assert app.db.queries == queries
-    app.request("fit_decay", NOW - 2 * HOUR, NOW)
+    app.request("fit_decay", now - 2 * HOUR, datetime.now(UTC))
     assert app.db.queries > queries
 
 
