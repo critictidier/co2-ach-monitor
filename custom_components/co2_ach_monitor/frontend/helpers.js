@@ -13,6 +13,7 @@ export const WIND_GAP_MS = 6 * HOUR;
 const HEAT_FACTOR = 0.336;
 const MAX_SUBPERIODS = 400;
 const USABLE_R2 = 0.8;
+const baselineIndexes = new WeakMap();
 
 export const isNum = (v) => typeof v === "number" && Number.isFinite(v);
 
@@ -29,10 +30,11 @@ export const callApi = (hass, command, entryId, fields = {}) =>
 export const iso = (ms) => new Date(ms).toISOString();
 
 /** Optional `days` ([start, end] pairs) ask for a separate outdoor baseline per day. */
-export const getSeries = (hass, entryId, start, end, days) =>
+export const getSeries = (hass, entryId, start, end, days, forceRefresh = false) =>
   callApi(hass, "get_series", entryId, {
     start_iso: iso(start),
     end_iso: iso(end),
+    ...(forceRefresh ? { force_refresh: true } : {}),
     ...(days
       ? { subperiods: days.slice(0, MAX_SUBPERIODS).map(([start_ms, end_ms]) => ({ start_ms, end_ms })) }
       : {}),
@@ -324,8 +326,16 @@ export function averageAch(litersPerDay, volume, ppm, outdoorPpm) {
  * and days that moved with the time zone, apply the same 25% coverage rule to the loaded series.
  */
 export function periodBaseline(series, start, end, fallback) {
-  const known = series.subperiod_baselines?.find((p) => p.start_ms === start && p.end_ms === end);
-  if (known) return known.baseline_ppm;
+  const periods = series.subperiod_baselines;
+  if (periods?.length) {
+    let index = baselineIndexes.get(periods);
+    if (!index) {
+      index = new Map(periods.map((p) => [`${p.start_ms}:${p.end_ms}`, p]));
+      baselineIndexes.set(periods, index);
+    }
+    const known = index.get(`${start}:${end}`);
+    if (known) return known.baseline_ppm;
+  }
   const { mean, covered } = timeMean(series.outdoor_co2, start, end);
   return mean !== null && covered >= (end - start) / 4 ? mean : fallback;
 }
@@ -378,8 +388,8 @@ export async function fitRoom(hass, config, room, window, refine, fmt) {
   const usable = (fit) =>
     fit && fit.ach > 0 && fit.r_squared >= Math.min(USABLE_R2, config.min_r2);
   const reason = noFitReason(room.co2, window, config, fmt);
-  let fit = await request(refine);
   if (reason) return { ok: false, reason };
+  let fit = await request(refine);
   if (!usable(fit) && !refine) fit = await request(true);
   return usable(fit) ? { ok: true, ...fit } : { ok: false, reason: "No clean decay" };
 }

@@ -77,7 +77,7 @@ New configurations offer a sample schedule with four `average` profiles aged 38,
 {"type":"co2_ach_monitor/get_series","entry_id":"example","start_iso":"2026-01-01T00:00:00Z","end_iso":"2026-01-08T00:00:00Z"}
 ```
 
-Both time fields are optional. End defaults to now and start defaults to `averaging_days` before end. Supply ISO 8601 timestamps with offsets. All series are chronological arrays of `[unixMilliseconds, number | null]` pairs. A null sample breaks the line until a numeric sample resumes. Missing series are empty. Unavailable numeric results are null. Wind is in m/s and temperatures are in °C.
+Both time fields are optional. End defaults to now and start defaults to `averaging_days` before end. Supply ISO 8601 timestamps with offsets. Pass `"force_refresh": true` (default `false`) to bypass the coordinator's in-memory cache and re-read Recorder/Open-Meteo data. All series are chronological arrays of `[unixMilliseconds, number | null]` pairs. A null sample breaks the line until a numeric sample resumes. Missing series are empty. Unavailable numeric results are null. Wind is in m/s and temperatures are in °C.
 
 ```json
 {

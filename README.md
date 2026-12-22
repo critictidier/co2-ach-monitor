@@ -105,15 +105,17 @@ The first decay result needs a period when CO₂ falls for at least two hours, s
 
 **Building**
 
-<img alt="Building form with the three Outdoor CO₂ sources" src="https://github.com/critictidier/co2-ach-monitor/blob/main/docs/screenshots/setup-building.png?raw=true" width="420">
+<img alt="Building form with Outdoor CO₂ open, showing the source and 420 ppm fallback" src="https://github.com/critictidier/co2-ach-monitor/blob/main/docs/screenshots/setup-building.png?raw=true" width="420">
+
+Only **Home Assistant CO₂ sensor (local)** adds the [Outdoor CO₂ sensor step](docs/setup.md#choose-the-outdoor-sensor) before the first room.
 
 **Room**
 
-<img alt="Room form with a name, CO₂ sensor and volume" src="https://github.com/critictidier/co2-ach-monitor/blob/main/docs/screenshots/setup-room.png?raw=true" width="420">
+<img alt="Room form with a name, indoor CO₂ sensor, 45 m³ volume and optional decay exclusion sensors collapsed" src="https://github.com/critictidier/co2-ach-monitor/blob/main/docs/screenshots/setup-room.png?raw=true" width="420">
 
-**Configure menu**
+**Building and rooms**
 
-<img alt="Options menu ending with Save changes" src="https://github.com/critictidier/co2-ach-monitor/blob/main/docs/screenshots/setup-options-menu.png?raw=true" width="420">
+<img alt="Building and rooms menu with a live summary and Save changes reminder above the options" src="https://github.com/critictidier/co2-ach-monitor/blob/main/docs/screenshots/setup-options-menu.png?raw=true" width="420">
 
 The [setup guide](docs/setup.md) also shows the Weather and Advanced sections.
 

@@ -61,7 +61,9 @@ def test_metadata():
 
 def test_translations_and_services():
     strings = json.loads((COMPONENT / "strings.json").read_text())
-    assert strings == json.loads((COMPONENT / "translations" / "en.json").read_text())
+    assert (COMPONENT / "strings.json").read_bytes() == (
+        COMPONENT / "translations" / "en.json"
+    ).read_bytes()
     setup = strings["config"]["step"]["user"]
     options = strings["options"]["step"]["building"]
     assert setup["data"] == options["data"]
@@ -70,14 +72,26 @@ def test_translations_and_services():
     fields = set(setup["data"])
     for group in setup["sections"].values():
         fields.update(group["data"])
-    assert fields == {*DEFAULTS, *SOURCES, "name"}
+    assert fields == {*DEFAULTS, *SOURCES, "name"} - {"outdoor_co2_entity"}
+    assert setup["sections"]["outdoor_co2"]["data"] == {
+        "outdoor_co2_mode": "Outdoor CO₂ source",
+        "baseline_ppm": "Fallback outdoor CO₂ (ppm)",
+    }
+    assert strings["options"]["step"]["init"]["description"] == "{summary}\n\n{save_note}"
     assert strings["selector"]["outdoor_co2_mode"]["options"] == {
         "fallback": "Fixed fallback (local only)",
         "sensor": "Home Assistant CO₂ sensor (local)",
         "open_meteo": "Open-Meteo Air Quality (cloud model, uses HA location)",
     }
     for flow in ("config", "options"):
-        assert {"missing_outdoor_sensor", "missing_ha_location"} <= strings[flow]["error"].keys()
+        assert "missing_outdoor_sensor" not in strings[flow]["error"]
+        assert {"indoor_outdoor_conflict", "missing_ha_location"} <= strings[flow]["error"].keys()
+        steps = strings[flow]["step"]
+        assert steps["outdoor_sensor"]["data"] == {"outdoor_co2_entity": "Outdoor CO₂ sensor"}
+        exclusions = steps["room"]["sections"]["exclusions"]
+        assert exclusions["name"] == "Decay exclusion sensors (optional)"
+        assert set(exclusions["data"]) == {"occupancy_entity", "window_entity"}
+        assert not exclusions["data"].keys() & steps["room"]["data"].keys()
         for step in strings[flow]["step"].values():
             for group in (step, *step.get("sections", {}).values()):
                 if "data" in group:

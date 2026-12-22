@@ -4,6 +4,7 @@
 
 - [Before you start](#before-you-start)
 - [Building form](#building-form)
+- [Outdoor CO₂ sensor](#choose-the-outdoor-sensor) (local sensor only)
 - [Room form](#room-form)
 - [Changing settings later](#changing-settings-later)
 - [Recipes](#recipes)
@@ -37,27 +38,28 @@ Do not subtract furniture. An error of a few percent is small next to the other 
 
 ## Building form
 
-Go to **Settings → Devices & services → Add integration** and choose **CO2 ACH Monitor**.
+Go to **Settings → Devices & services → Add integration** and choose **CO2 ACH Monitor**. Set up the building first, then add at least one room.
 
-<img src="screenshots/setup-building.png" width="460" alt="Building form with name, daily CO₂ production, whole-home air volume and the Outdoor CO₂ source list showing its three options">
+<img src="screenshots/setup-building.png" width="460" alt="Building form for a 185 m³ home with Outdoor CO₂ open, showing Fixed fallback (local only) and 420 ppm">
 
 ### Main settings
 
 | Field | Default | What to enter |
 | --- | --- | --- |
-| **Building name** | Home | A name for this building. It becomes the device name and the start of each entity ID. |
+| **Building name** | Home | A name to identify this building in Home Assistant and the monitor. |
 | **Daily CO₂ production (L/day)** | 1000 | How much CO₂ everyone exhales at home in a day, from 100 to 5000. Keep 1000 for now and calculate it later in **Occupants & Heat Loss**. As a rough guide for a family, use 700 if everyone is out all day and 1300 if everyone stays home. |
 | **Whole-home air volume (m³)** | Blank | The full heated volume, including rooms without a sensor. Leave it blank only if your rooms together make up the whole home. It cannot be less than the sum of the room volumes. |
 
-Whole-home air volume is used for Average ACH and all building heat-loss figures. Room volumes only decide how much weight each sensor has in the mean CO₂.
+Whole-home air volume is used for Average ACH and building heat loss. Each room's volume sets its sensor's weight in the mean CO₂.
 
 ### Outdoor CO₂
+
+This section opens automatically. Choose a source and keep a fallback value for gaps in the data. If you choose a local sensor, Home Assistant asks for the sensor on the next screen.
 
 | Field | Default | What to enter |
 | --- | --- | --- |
 | **Outdoor CO₂ source** | Fixed fallback (local only) | Where the outdoor level comes from. See the options below. |
-| **Outdoor CO₂ sensor** | None | Needed only for the sensor option. Select a sensor that measures outdoor air in ppm. It cannot also be used for a room. |
-| **Fallback outdoor CO₂ (ppm)** | 420 | Used by the fixed option, and whenever the selected source covers less than 25% of a period. Keep 420 unless you have a reliable local value. |
+| **Fallback outdoor CO₂ (ppm)** | 420 | Enter 1 to 5000 ppm. This value is used in fixed mode or when the selected source covers less than 25% of a period. Keep 420 unless you have a reliable local value. |
 
 | Outdoor CO₂ source | Choose it when |
 | --- | --- |
@@ -82,7 +84,7 @@ Air quality data by [Open-Meteo.com](https://open-meteo.com/en/docs/air-quality-
 
 ### Weather and temperature
 
-This section is closed at first. Select its heading to open it.
+This section is closed at first. Select its heading to open it. The three sensors are optional.
 
 <img src="screenshots/setup-weather.png" width="460" alt="Weather and temperature section with wind, indoor and outdoor sensors and the design temperature difference">
 
@@ -91,63 +93,81 @@ This section is closed at first. Select its heading to open it.
 | **Wind speed sensor** | None | A local wind sensor. It adds the wind lane, calm and windy comparison and wind speed for each decay. Any Home Assistant speed unit works. |
 | **Indoor temperature sensor** | None | A sensor typical of the heated space. |
 | **Outdoor temperature sensor** | None | A shaded outdoor sensor. The measured temperature difference is used only when both temperature sensors have readings. |
-| **Design temperature difference (K)** | 23 | Indoor minus outdoor temperature on the coldest day you plan for. 20 °C indoors and −3 °C outdoors give 23 K. Your heat-loss survey states the outdoor design temperature for your area. |
+| **Design temperature difference (K)** | 23 | Indoor minus outdoor temperature on the coldest day you plan for, from 0 to 100 K. For example, 20 °C indoors and −3 °C outdoors give 23 K. Heat loss uses this value for design conditions and when either temperature is missing. |
 
 ### Advanced
 
-The defaults suit most homes.
+This section is closed at first. The defaults suit most homes.
 
 <img src="screenshots/setup-advanced.png" width="460" alt="Advanced section with averaging, uncertainty and decay detection settings">
 
 | Field | Default | What it does |
 | --- | --- | --- |
 | **Averaging period (days)** | 7 | How much history the sensors and dashboard card use, from 1 to 365 days. The panel has its own date range. |
-| **Low production estimate (L/day)** | 700 | The lowest plausible daily production. It sets the lower end of the Average range. |
-| **High production estimate (L/day)** | 1300 | The highest plausible daily production. It must be at least as large as the low estimate. |
-| **CO₂ sensor uncertainty (±ppm)** | 100 | The possible error of your indoor sensors. Check the sensor's data sheet. |
-| **Minimum decay duration (hours)** | 2 | Shorter falls in CO₂ are ignored. |
-| **Minimum CO₂ drop (ppm)** | 120 | Smaller falls are ignored, because sensor noise could explain them. |
-| **Minimum fit quality (R²)** | 0.90 | Automatically detected falls must match an ideal curve at least this well. |
+| **Low production estimate (L/day)** | 700 | The lowest plausible daily production, from 0 to 5000. It sets the lower end of the Average range. |
+| **High production estimate (L/day)** | 1300 | The highest plausible daily production, from the low estimate to 5000. |
+| **CO₂ sensor uncertainty (±ppm)** | 100 | The possible error of your indoor sensors, from 0 to 5000 ppm. Check the sensor's data sheet. |
+| **Minimum decay duration (hours)** | 2 | Ignore shorter falls in CO₂. Enter 0.1 to 168 hours. |
+| **Minimum CO₂ drop (ppm)** | 120 | Ignore smaller falls that sensor noise could explain. Enter 1 to 10,000 ppm. |
+| **Minimum fit quality (R²)** | 0.90 | Enter 0 to 1 in steps of 0.01. Higher values require a closer fit to an exponential curve. |
 
 **Apply to integration** and the **Daily CO₂ production** number both rescale the low and high estimates in proportion. If 700, 1000 and 1300 is saved as a new total of 500, the limits become 350 and 650.
 
-Choose **Submit** to continue to the first room.
+Choose **Submit**. With **Fixed fallback (local only)** or **Open-Meteo Air Quality**, go straight to the [Room form](#room-form).
+
+## Choose the outdoor sensor
+
+The **Outdoor CO₂ sensor** step appears only after you submit the building with **Home Assistant CO₂ sensor (local)** selected.
+
+<img src="screenshots/setup-outdoor-sensor.png" width="460" alt="Outdoor CO₂ sensor step with the Outdoor CO₂ entity selected">
+
+Choose a sensor that measures outdoor air in ppm. This field is required. Each room needs a separate indoor sensor. Choose **Submit** to add your first room, or to return to **Building and rooms** if you are editing settings.
 
 ## Room form
 
-<img src="screenshots/setup-room.png" width="460" alt="Room form for a 45 m³ living room with Add another room selected">
+<img src="screenshots/setup-room.png" width="460" alt="Room form for a 45 m³ living room with its indoor CO₂ sensor, the exclusion sensors collapsed and Add another room selected">
 
 | Field | Required | What to enter |
 | --- | --- | --- |
-| **Room name** | Yes | A different name for each room. |
-| **Indoor CO₂ sensor** | Yes | The sensor in this room. Each sensor can be used once. |
-| **Room air volume (m³)** | Yes | The volume that this sensor represents. Home Assistant may show 0.01 at first. Replace it. |
-| **Occupancy sensor** | No | A binary sensor that is on when someone is present. Those periods are left out of automatic decay detection. |
-| **Window or door sensor** | No | A binary sensor that is on when a window or door is open. Those periods are left out too. |
-| **Add another room** | No | Select it to open a new Room form after you submit. |
+| **Room name** | Yes | A unique name. Capitalisation alone does not distinguish two rooms. |
+| **Indoor CO₂ sensor** | Yes | A sensor reporting CO₂ in ppm. Each room needs its own sensor, separate from the outdoor sensor. |
+| **Room air volume (m³)** | Yes | New rooms start at **30 m³**. Replace this suggestion with the [measured volume](#measure-air-volume) the sensor represents, such as 45 m³. The minimum for a new room is 0.1 m³. |
+
+### Decay exclusion sensors (optional)
+
+Expand this section to exclude periods from automatic decay detection. It starts closed for new rooms and opens automatically when you edit a room that already has either sensor.
+
+| Field | When to exclude a period |
+| --- | --- |
+| **Occupancy sensor** | The binary sensor is on because someone is present. |
+| **Window or door sensor** | The binary sensor is on because a window or door is open. |
 
 Use an occupancy sensor that detects people who sit still or sleep. A motion sensor that turns off after a few minutes marks an occupied bedroom as empty.
 
 With several rooms, a whole-building decay counts only while **every** configured occupancy and window sensor is clear.
 
-Choose **Submit** without **Add another room** to finish. The sidebar entry appears immediately.
+### Finish setup
+
+During initial setup, select **Add another room** before choosing **Submit** to repeat the Room form. Leave it unchecked for the last room. If Home Assistant shows **Name and assign**, choose an area or select **Skip and finish**. Open **CO2 ACH Monitor** in the sidebar.
 
 ## Changing settings later
 
-Go to **Settings → Devices & services → CO2 ACH Monitor** and select the cogwheel next to your building. The cogwheel in the panel's top bar opens the same page.
+Go to **Settings → Devices & services → CO2 ACH Monitor**, or use the cogwheel in the panel's top bar. On the integration page, select the cogwheel next to your building to open **Building and rooms**.
 
-<img src="screenshots/setup-options-menu.png" width="460" alt="Building and rooms menu with Edit building settings, Add a room, Edit a room, Remove a room and Save changes">
+<img src="screenshots/setup-options-menu.png" width="460" alt="Building and rooms menu showing Home, 185 m³, sensor.outdoor_co2, two rooms and a Save changes reminder above the menu items">
+
+The summary updates as you edit. It shows the building name, air volume, outdoor CO₂ source and room count. If you left the whole-home volume blank, the sum is labelled **(room total)**. The source shows the fallback in ppm, the sensor entity ID or **Open-Meteo Air Quality**. With one or two rooms, the summary also lists their names.
 
 | Menu item | What it does |
 | --- | --- |
-| **Edit building settings** | Opens the Building form. Clear an optional field to stop using it. |
-| **Add a room** | Opens an empty Room form. |
-| **Edit a room** | Asks for a room, then opens its form. |
-| **Remove a room** | Asks for a room and removes it. It appears only when you have at least two rooms. |
+| **Edit building settings** | Clear an optional field to stop using it. If you select or keep the local CO₂ source, confirm the [outdoor sensor](#choose-the-outdoor-sensor) on the next screen. Switching to another source clears the sensor selection. |
+| **Add a room** | Opens the Room form with 30 m³ suggested. To add several rooms, return to this menu for each one. |
+| **Edit a room** | Select **Room**, then **Submit** to edit its name, volume or sensors. The list shows each name and volume, such as **Living room (45 m³)**. |
+| **Remove a room** | Select **Room to remove** by name and volume, then **Submit**. This option appears only when at least two rooms remain. |
 | **Save changes** | Stores all edits and reloads the integration. |
 
 > [!IMPORTANT]
-> After you submit a form you return to this menu. **Your edits are not stored until you choose Save changes.** Closing the window discards them.
+> After an edit, the reminder above the menu changes to “You have unsaved changes — choose Save changes to apply them.” **Choose Save changes** when you are done. Closing the window discards pending edits.
 
 To monitor a second building, add the integration again.
 
@@ -177,7 +197,7 @@ Keep **Fixed fallback (local only)** and 420 ppm. This is fine for most homes. [
 
 ### With an outdoor CO₂ sensor
 
-Under **Outdoor CO₂**, set the source to **Home Assistant CO₂ sensor (local)**, select your sensor and keep a sensible fallback for outages. Read the [placement and calibration advice](understanding-results.md#outdoor-sensors) first. A badly placed or drifting sensor gives worse results than the fallback.
+Under **Outdoor CO₂**, choose **Home Assistant CO₂ sensor (local)** and keep a sensible fallback for outages. Choose **Submit**, then [select your outdoor sensor](#choose-the-outdoor-sensor). Read the [placement and calibration advice](understanding-results.md#outdoor-sensors) first. A badly placed or drifting sensor gives worse results than the fallback.
 
 ### Homes with MVHR
 

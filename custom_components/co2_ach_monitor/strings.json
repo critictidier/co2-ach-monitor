@@ -20,12 +20,10 @@
             "name": "Outdoor CO₂",
             "data": {
               "outdoor_co2_mode": "Outdoor CO₂ source",
-              "outdoor_co2_entity": "Outdoor CO₂ sensor",
               "baseline_ppm": "Fallback outdoor CO₂ (ppm)"
             },
             "data_description": {
-              "outdoor_co2_mode": "Only Open-Meteo sends data outside Home Assistant. It sends your location rounded to two decimal places and the requested dates to get hourly Copernicus CAMS estimates.",
-              "outdoor_co2_entity": "For the local sensor option, select an outdoor CO₂ sensor that reports ppm and is separate from your indoor sensors.",
+              "outdoor_co2_mode": "For a local sensor, choose the entity on the next screen. Only Open-Meteo uses your location. It receives coordinates rounded to two decimal places and the requested dates for hourly Copernicus CAMS estimates.",
               "baseline_ppm": "Used in fixed mode or when the selected source covers less than 25% of the period. Start with 420 ppm if you have no local measurement."
             }
           },
@@ -74,17 +72,35 @@
           "name": "Room name",
           "co2_entity": "Indoor CO₂ sensor",
           "volume_m3": "Room air volume (m³)",
-          "occupancy_entity": "Occupancy sensor",
-          "window_entity": "Window or door sensor",
           "add_another": "Add another room"
         },
         "data_description": {
           "name": "Use a different name for each monitored space.",
           "co2_entity": "Choose a sensor reporting CO₂ in ppm. Each room needs its own sensor, separate from the outdoor sensor.",
           "volume_m3": "Multiply floor area by ceiling height, for example 15 m² × 2.4 m = 36 m³. This volume sets the room’s weight in the building mean.",
-          "occupancy_entity": "Exclude periods when this sensor detects someone in the room from automatic decay detection.",
-          "window_entity": "Exclude periods when this window or door is open from automatic decay detection.",
-          "add_another": "Select to set up another sensor before finishing."
+          "add_another": "Select to add another room before finishing setup."
+        },
+        "sections": {
+          "exclusions": {
+            "name": "Decay exclusion sensors (optional)",
+            "data": {
+              "occupancy_entity": "Occupancy sensor",
+              "window_entity": "Window or door sensor"
+            },
+            "data_description": {
+              "occupancy_entity": "Skip occupied periods when detecting CO₂ decay.",
+              "window_entity": "Skip periods with an open window or door when detecting CO₂ decay."
+            }
+          }
+        }
+      },
+      "outdoor_sensor": {
+        "title": "Outdoor CO₂ sensor",
+        "data": {
+          "outdoor_co2_entity": "Outdoor CO₂ sensor"
+        },
+        "data_description": {
+          "outdoor_co2_entity": "Choose a sensor that measures outdoor CO₂ in ppm. Each room needs a separate indoor sensor."
         }
       }
     },
@@ -96,7 +112,6 @@
       "duplicate_sensor": "This CO₂ sensor is already assigned to a room.",
       "building_too_small": "Whole-home air volume must be at least the sum of all room volumes. Increase it, clear it or reduce the room volumes.",
       "indoor_outdoor_conflict": "Choose a different sensor. Indoor and outdoor CO₂ readings must come from separate sensors.",
-      "missing_outdoor_sensor": "Select an outdoor CO₂ sensor or choose a different source.",
       "missing_ha_location": "Set the Home Assistant latitude and longitude to use Open-Meteo, or choose a local source."
     }
   },
@@ -111,7 +126,7 @@
           "remove_room": "Remove a room",
           "save": "Save changes"
         },
-        "description": "Choose Save changes from the menu to apply your edits."
+        "description": "{summary}\n\n{save_note}"
       },
       "building": {
         "title": "Edit building settings",
@@ -131,12 +146,10 @@
             "name": "Outdoor CO₂",
             "data": {
               "outdoor_co2_mode": "Outdoor CO₂ source",
-              "outdoor_co2_entity": "Outdoor CO₂ sensor",
               "baseline_ppm": "Fallback outdoor CO₂ (ppm)"
             },
             "data_description": {
-              "outdoor_co2_mode": "Only Open-Meteo sends data outside Home Assistant. It sends your location rounded to two decimal places and the requested dates to get hourly Copernicus CAMS estimates.",
-              "outdoor_co2_entity": "For the local sensor option, select an outdoor CO₂ sensor that reports ppm and is separate from your indoor sensors.",
+              "outdoor_co2_mode": "For a local sensor, choose the entity on the next screen. Only Open-Meteo uses your location. It receives coordinates rounded to two decimal places and the requested dates for hourly Copernicus CAMS estimates.",
               "baseline_ppm": "Used in fixed mode or when the selected source covers less than 25% of the period. Start with 420 ppm if you have no local measurement."
             }
           },
@@ -184,16 +197,25 @@
         "data": {
           "name": "Room name",
           "co2_entity": "Indoor CO₂ sensor",
-          "volume_m3": "Room air volume (m³)",
-          "occupancy_entity": "Occupancy sensor",
-          "window_entity": "Window or door sensor"
+          "volume_m3": "Room air volume (m³)"
         },
         "data_description": {
           "name": "Use a different name for each monitored space.",
           "co2_entity": "Choose a sensor reporting CO₂ in ppm. Each room needs its own sensor, separate from the outdoor sensor.",
-          "volume_m3": "Multiply floor area by ceiling height, for example 15 m² × 2.4 m = 36 m³. This volume sets the room’s weight in the building mean.",
-          "occupancy_entity": "Exclude periods when this sensor detects someone in the room from automatic decay detection.",
-          "window_entity": "Exclude periods when this window or door is open from automatic decay detection."
+          "volume_m3": "Multiply floor area by ceiling height, for example 15 m² × 2.4 m = 36 m³. This volume sets the room’s weight in the building mean."
+        },
+        "sections": {
+          "exclusions": {
+            "name": "Decay exclusion sensors (optional)",
+            "data": {
+              "occupancy_entity": "Occupancy sensor",
+              "window_entity": "Window or door sensor"
+            },
+            "data_description": {
+              "occupancy_entity": "Skip occupied periods when detecting CO₂ decay.",
+              "window_entity": "Skip periods with an open window or door when detecting CO₂ decay."
+            }
+          }
         }
       },
       "edit_room": {
@@ -214,6 +236,15 @@
         "data_description": {
           "room_id": "Select a room to remove. At least one monitored room must remain."
         }
+      },
+      "outdoor_sensor": {
+        "title": "Outdoor CO₂ sensor",
+        "data": {
+          "outdoor_co2_entity": "Outdoor CO₂ sensor"
+        },
+        "data_description": {
+          "outdoor_co2_entity": "Choose a sensor that measures outdoor CO₂ in ppm. Each room needs a separate indoor sensor."
+        }
       }
     },
     "error": {
@@ -224,7 +255,6 @@
       "duplicate_sensor": "This CO₂ sensor is already assigned to a room.",
       "building_too_small": "Whole-home air volume must be at least the sum of all room volumes. Increase it, clear it or reduce the room volumes.",
       "indoor_outdoor_conflict": "Choose a different sensor. Indoor and outdoor CO₂ readings must come from separate sensors.",
-      "missing_outdoor_sensor": "Select an outdoor CO₂ sensor or choose a different source.",
       "missing_ha_location": "Set the Home Assistant latitude and longitude to use Open-Meteo, or choose a local source."
     }
   },

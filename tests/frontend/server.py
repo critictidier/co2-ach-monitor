@@ -174,7 +174,9 @@ class Coordinator:
     async def _run(self, func, *args):
         return func(*args)
 
-    async def async_analyze(self, start=None, end=None, fit=None, subperiods=None):
+    async def async_analyze(
+        self, start=None, end=None, fit=None, subperiods=None, force_refresh=False
+    ):
         end = end or NOW
         start = start or end - timedelta(days=self.config["averaging_days"])
         if start >= end:

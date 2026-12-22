@@ -44,6 +44,7 @@ async def analyze_range(coordinator, request, fit=False):
         _timestamp(request.get("end_iso")),
         fit=request if fit else None,
         subperiods=request.get("subperiods"),
+        force_refresh=request.get("force_refresh", False),
     )
 
 
@@ -134,6 +135,7 @@ def register_commands(hass):
                 [{vol.Required("start_ms"): int, vol.Required("end_ms"): int}],
                 vol.Length(max=400),
             ),
+            vol.Optional("force_refresh", default=False): bool,
         },
         "fit_decay": FIT_FIELDS,
         "calculate_schedule": {

@@ -71,11 +71,13 @@ const helpers = (page) => ({
 
 const exact = (message, keys) => assert.deepEqual(Object.keys(message).sort(), [...keys].sort());
 const FIT_KEYS = ["type", "entry_id", "room_id", "start_iso", "end_iso", "refine"];
+const fitRooms = (fits, ...ids) =>
+  assert.deepEqual(fits.map((f) => f.room_id), ids.map((i) => `house-room${i}`));
 const SCHEDULE_KEYS = ["type", "entry_id", "occupants", "schedule", "interpolate_age", "save"];
 
 /* ---------- Decay ---------- */
 
-check("decay: loads the latest window and fits every room", {}, async (page, h) => {
+check("decay: loads the latest window and fits every eligible room", {}, async (page, h) => {
   const [config, ...more] = await h.sent("get_config");
   assert.equal(more.length, 0);
   assert.deepEqual(config, { type: "co2_ach_monitor/get_config" });
@@ -83,7 +85,8 @@ check("decay: loads the latest window and fits every room", {}, async (page, h) 
   exact(series, ["type", "entry_id", "start_iso", "end_iso"]);
   near(Date.parse(series.end_iso) - Date.parse(series.start_iso), 7 * 24 * HOUR, 1, "loaded period");
   const fits = await h.sent("fit_decay");
-  assert.deepEqual(fits.map((f) => f.room_id), [0, 1, 2, 3, 4, 5].map((i) => `house-room${i}`));
+  fitRooms(fits, 0, 1, 2, 3, 4);
+  assert.equal((await h.sent("calculate_schedule")).length, 0);
   fits.forEach((fit) => exact(fit, FIT_KEYS));
   const chip = await page.eval(`(() => { const w = harness.elements[0].decay.data.windows.at(-1); return [w.start_ms, w.end_ms, w.ach] })()`);
   assert.deepEqual([Date.parse(fits[0].start_iso), Date.parse(fits[0].end_iso)], chip.slice(0, 2));
@@ -113,7 +116,7 @@ check("decay: dragging the chart runs a quick fit on the snapped window", {}, as
   await h.settle();
   const fits = await h.sent("fit_decay");
   const quick = fits.filter((f) => !f.refine);
-  assert.equal(quick.length, 6);
+  fitRooms(quick, 0, 1, 2);
   quick.forEach((fit) => exact(fit, FIT_KEYS));
   near(Date.parse(quick[0].start_iso), night + 0.25 * HOUR, 6 * 60e3, "start");
   near(Date.parse(quick[0].end_iso), night + 7 * HOUR, 6 * 60e3, "end");
@@ -139,9 +142,11 @@ check("decay: handles and time fields move one edge", {}, async (page, h) => {
   await h.forget();
   const clock = (ms) => new Date(ms).toISOString().slice(11, 16);
   await page.eval(`type('[data-field=window][data-id="0"]', "${clock(start + HOUR)}", "change")`);
-  await page.until(`sent("fit_decay").length >= 6`, "fits after typing");
+  await page.until(`sent("fit_decay").length >= 3`, "fits after typing");
   await h.settle();
-  const [fit] = await h.sent("fit_decay");
+  const typed = await h.sent("fit_decay");
+  fitRooms(typed.filter((f) => !f.refine), 1, 3, 4);
+  const [fit] = typed;
   near(Date.parse(fit.start_iso), start + HOUR, 60e3, "typed start");
   assert.equal(fit.refine, false);
   await h.forget();
@@ -191,7 +196,7 @@ check("decay: chips open their window with a full fit", {}, async (page, h) => {
   await h.click(`[data-act=chip][data-id="${id}"]`);
   await h.settle();
   const fits = await h.sent("fit_decay");
-  assert.equal(fits.length, 6);
+  fitRooms(fits, 0, 1, 2, 3, 4);
   assert.ok(fits.every((f) => f.refine === true && Date.parse(f.start_iso) === Number(id)));
   assert.equal(await page.eval(`q(".chip[aria-pressed=true][data-act=chip]").dataset.id`), id);
   // Hidden rooms are left out of a new selection.
@@ -199,7 +204,7 @@ check("decay: chips open their window with a full fit", {}, async (page, h) => {
   await h.forget();
   await h.click("[data-act=chip]");
   await h.settle();
-  assert.equal((await h.sent("fit_decay")).length, 5);
+  fitRooms(await h.sent("fit_decay"), 1, 2, 3, 4);
 });
 
 check("decay: ranges, shifting and custom dates", {}, async (page, h) => {
@@ -657,7 +662,11 @@ check("state: loading keeps the layout and failures can be retried", { query: "&
   await page.until(`q("[data-act=refresh].spin") && text(".kpi .v") === "${tile}"`, "spinner with old values");
   await h.settle();
   await page.eval(`harness.delay = 0; harness.fail = { code: "unknown_error" }; harness.failOnly = "fit_decay"`);
-  await h.click("[data-act=chip]");
+  assert.equal((await h.sent("get_series")).at(-1).force_refresh, true);
+  await h.forget();
+  await h.click("[data-act=chip][aria-pressed=true]");
+  assert.equal((await h.sent("fit_decay")).length, 0);
+  await h.click("[data-act=chip][aria-pressed=false]");
   await page.until(`q("[role=alert]")`);
   await h.settle();
 });
@@ -697,9 +706,13 @@ check("panel: header events, mobile layout and touch selection", { width: 390, h
   await h.forget();
   await page.touchDrag(await h.at(start + 3 * HOUR), await h.at(start + 6 * HOUR)); // Clear of both handles.
   await h.settle();
+  near(await page.eval("harness.elements[0].selection[0]"), start + 3 * HOUR, 10 * 60e3, "touch start");
+  assert.equal((await h.sent("fit_decay")).length, 0, "every room drops less than 120 ppm");
+  await page.touchDrag(await h.at(start + HOUR), await h.at(start + 5 * HOUR));
+  await h.settle();
   const quick = (await h.sent("fit_decay")).filter((f) => !f.refine);
-  assert.equal(quick.length, 6);
-  near(Date.parse(quick[0].start_iso), start + 3 * HOUR, 10 * 60e3, "touch start");
+  fitRooms(quick, 1, 3, 4);
+  near(Date.parse(quick[0].start_iso), start + HOUR, 10 * 60e3, "touch fit start");
   for (const mode of ["decay", "average", "occupants"]) {
     await h.click(`[data-act=mode][data-id="${mode}"]`);
     await h.settle();
@@ -751,7 +764,7 @@ const card = (...configs) => `&element=card&configs=${encodeURIComponent(JSON.st
 
 check("card: compact", { query: card({}), width: 420 }, async (page, h) => {
   const fits = await h.sent("fit_decay");
-  assert.equal(fits.length, 6);
+  fitRooms(fits, 0, 1, 2, 3, 4);
   fits.forEach((fit) => exact(fit, FIT_KEYS));
   exact((await h.sent("get_series"))[0], ["type", "entry_id", "start_iso", "end_iso"]);
   assert.match(await h.text(".head"), /CO2 ACH MonitorFitted baseline \d+ ppm.*R² 0\.9\d\d/);

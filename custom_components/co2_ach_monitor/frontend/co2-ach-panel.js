@@ -63,8 +63,13 @@ class Co2AchPanel extends HTMLElement {
     this._resize = new ResizeObserver(([entry]) => {
       const width = Math.round(entry.contentRect.width);
       if (width === this._width) return;
+      const mobile = this.mobile;
       this._width = width;
-      this._render();
+      if (mobile !== this.mobile) this._render();
+      else this._paintFrame ??= requestAnimationFrame(() => {
+        this._paintFrame = null;
+        this._paint();
+      });
     });
   }
 
@@ -75,6 +80,8 @@ class Co2AchPanel extends HTMLElement {
 
   disconnectedCallback() {
     this._resize.disconnect();
+    cancelAnimationFrame(this._paintFrame);
+    this._paintFrame = null;
     this._clearTimers();
   }
 
@@ -97,7 +104,7 @@ class Co2AchPanel extends HTMLElement {
       const key = this.fmt?.key;
       this.fmt = new Formatter(hass);
       if (previous && key !== this.fmt.key) {
-        for (const slot of [this.decay, this.average]) if (slot.data) this._prepare(slot.data);
+        if (this.average.data) this._prepare(this.average.data, true);
         this._render();
       }
     }
@@ -237,7 +244,7 @@ class Co2AchPanel extends HTMLElement {
   }
 
   /** Reload settings and every period already on screen. Existing values stay visible meanwhile. */
-  async _refresh() {
+  async _refresh(forceRefresh = false) {
     const generation = this._generation;
     const first = !this.config;
     this._loading++;
@@ -261,8 +268,8 @@ class Co2AchPanel extends HTMLElement {
       }
       if (this.average.live)
         this.average.range = [now - (this.average.range[1] - this.average.range[0]), now];
-      const jobs = [this._loadDecay({ keep: true, jump: first })];
-      if (this.average.data || this.mode !== "decay") jobs.push(this._loadSeries(this.average));
+      const jobs = [this._loadDecay({ keep: true, jump: first, forceRefresh })];
+      if (this.average.data || this.mode !== "decay") jobs.push(this._loadSeries(this.average, forceRefresh));
       await Promise.all(jobs);
     } catch (err) {
       if (generation !== this._generation) return;
@@ -288,27 +295,29 @@ class Co2AchPanel extends HTMLElement {
   }
 
   /** Slots are replaced when the building changes, so late answers write to a discarded object. */
-  async _loadSeries(slot) {
+  async _loadSeries(slot, forceRefresh = false) {
     const token = (slot.token = (slot.token || 0) + 1);
     const [start, end] = slot.ctx || slot.range;
     slot.busy = true;
     this._render();
     try {
       // Only the average view compares days, and a fixed outdoor level is the same for all of them.
+      const fmt = this.fmt;
       const days =
         slot === this.average && this.config.outdoor_co2_mode !== "fallback"
-          ? calendarDays(this.fmt, start, end)
+          ? calendarDays(fmt, start, end)
           : undefined;
-      const series = await getSeries(this._hass, this.entryId, start, end, days);
+      const series = await getSeries(this._hass, this.entryId, start, end, days, forceRefresh);
       if (token !== slot.token || !this.config) return false;
       const colors = new Map(this.config.rooms.map((room) => [room.id, room.color]));
-      slot.data = this._prepare({
+      const data = {
         ...series,
         rooms: series.rooms.map((room, i) => ({ ...room, color: colors.get(room.id) || roomColor(room, i) })),
         start,
         end,
         dailyLiters: this.config.daily_co2_liters,
-      });
+      };
+      slot.data = this._prepare(data, slot === this.average, fmt === this.fmt ? days : undefined);
       return slot === this.decay || slot === this.average;
     } catch (err) {
       if (token === slot.token && (slot === this.decay || slot === this.average)) this._fail(err);
@@ -322,8 +331,9 @@ class Co2AchPanel extends HTMLElement {
   }
 
   /** Daily figures depend on the time zone, so they are derived once per load. */
-  _prepare(data) {
-    const days = calendarDays(this.fmt, data.start, data.end);
+  _prepare(data, isAverage, days) {
+    if (!isAverage) return data;
+    days ??= calendarDays(this.fmt, data.start, data.end);
     data.daily = data.end - data.start >= DAILY_FROM_DAYS * DAY - MINUTE;
     if (data.daily) {
       data.chartRooms = data.rooms.map((room) => ({ ...room, co2: dailyMeans(room.co2, days) }));
@@ -354,8 +364,8 @@ class Co2AchPanel extends HTMLElement {
 
   /* ---------- Decay ---------- */
 
-  async _loadDecay({ keep = false, jump = false } = {}) {
-    if (!(await this._loadSeries(this.decay))) return;
+  async _loadDecay({ keep = false, jump = false, forceRefresh = false } = {}) {
+    if (!(await this._loadSeries(this.decay, forceRefresh))) return;
     const { data, ctx, kind } = this.decay;
     if (keep && this.selection && this.selection[0] >= ctx[0] && this.selection[1] <= ctx[1]) {
       if (kind === "24h") this.decay.view = viewAround(this.selection, ctx);
@@ -547,6 +557,7 @@ class Co2AchPanel extends HTMLElement {
 
   _setMode(mode) {
     this.mode = mode;
+    if (mode === "occupants" && !this.schedule.preview && !this.schedule.pending) this._previewSoon(0);
     if (mode !== "decay" && !this.average.data && !this.average.busy) this._loadSeries(this.average);
   }
 
@@ -559,8 +570,11 @@ class Co2AchPanel extends HTMLElement {
       rows: withIds(schedule),
       profiles: this.schedule.profiles || occupants.some(customProfile), // Never hide saved choices.
     };
-    this.schedule = { ...this.schedule, ...copy }; // Keep the last totals until new ones arrive.
-    this._previewSoon(0);
+    clearTimeout(this._timers.get("preview"));
+    this._previewToken++;
+    this.schedule = { ...this.schedule, ...copy, pending: false, error: null };
+    if (this.mode === "occupants") this._previewSoon(0);
+    else this.schedule.preview = null;
   }
 
   _schedulePayload() {
@@ -653,10 +667,11 @@ class Co2AchPanel extends HTMLElement {
     const target = event.target.closest("[data-act]");
     if (!target || target.disabled) return;
     const { act, id } = target.dataset;
+    if (act === "chip" && target.getAttribute("aria-pressed") === "true") return;
     const s = this.schedule;
     const actions = {
       menu: () => this.dispatchEvent(new CustomEvent("hass-toggle-menu", { bubbles: true, composed: true })),
-      refresh: () => this._refresh(),
+      refresh: () => this._refresh(true),
       settings: () => navigate(SETTINGS_URL),
       dismiss: () => (this.error = null),
       mode: () => this._setMode(id),
@@ -785,8 +800,7 @@ class Co2AchPanel extends HTMLElement {
     if (chart) {
       const isDecay = this.mode === "decay";
       const { data } = this[this.mode];
-      const visible = data.chartRooms.filter((room) => !this.hiddenRooms.has(room.id));
-      const rooms = isDecay ? data.rooms.filter((room) => !this.hiddenRooms.has(room.id)) : visible;
+      const rooms = (isDecay ? data.rooms : data.chartRooms).filter((room) => !this.hiddenRooms.has(room.id));
       const fit = isDecay && !this.fitting ? this.fits[this.focusedRoom] : null;
       const spells = !isDecay && this.config.wind_speed_entity ? data.spells : null;
       drawChart(chart, {
@@ -813,7 +827,7 @@ class Co2AchPanel extends HTMLElement {
         curve: fit?.ok ? fitCurve(fit) : null,
         focus: isDecay && fit?.ok ? this.focusedRoom : null,
         onSelect: isDecay ? (window) => this._select(window, false) : null,
-        emptyText: visible.length ? undefined : "All rooms are hidden",
+        emptyText: rooms.length ? undefined : "All rooms are hidden",
         label: `CO₂ concentration by room, ${fmt.days(...this.shownRange(), true)}`,
       });
     }

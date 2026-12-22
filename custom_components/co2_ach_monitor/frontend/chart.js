@@ -40,25 +40,22 @@ export function segments(points, [start, end], maxGap) {
 /** Keep the extremes of each pixel column, so dense history stays fast without losing peaks. */
 function linePath(run, x, y) {
   const out = [];
-  let column = null;
-  const flush = () => {
-    if (!column) return;
-    const { first, low, high, last } = column;
-    const kept = [...new Set([first, low, high, last])].sort((a, b) => a[0] - b[0]);
-    out.push(...kept);
-  };
-  for (const point of run) {
-    const px = Math.round(x(point[0]));
-    if (column?.px === px) {
-      if (point[1] < column.low[1]) column.low = point;
-      if (point[1] > column.high[1]) column.high = point;
-      column.last = point;
-    } else {
-      flush();
-      column = { px, first: point, low: point, high: point, last: point };
+  for (let first = 0; first < run.length; ) {
+    const px = Math.round(x(run[first][0]));
+    let low = first, high = first, last = first;
+    while (last + 1 < run.length && Math.round(x(run[last + 1][0])) === px) {
+      last++;
+      if (run[last][1] < run[low][1]) low = last;
+      if (run[last][1] > run[high][1]) high = last;
     }
+    const earlier = Math.min(low, high);
+    const later = Math.max(low, high);
+    out.push(run[first]);
+    if (earlier > first && earlier < last) out.push(run[earlier]);
+    if (later > earlier && later < last) out.push(run[later]);
+    if (last > first) out.push(run[last]);
+    first = last + 1;
   }
-  flush();
   const path = out.map((p, i) => `${i ? "L" : "M"}${x(p[0]).toFixed(1)} ${y(p[1]).toFixed(1)}`).join("");
   return out.length === 1 ? `${path}h.01` : path; // A lone reading shows as a dot.
 }
@@ -180,19 +177,21 @@ export function drawChart(host, options) {
   }
   if (wind) {
     const runs = segments(wind, range, options.windGap ?? WIND_GAP_MS);
-    const peak = Math.max(4, ...runs.flat().map((p) => p[1]));
+    let peak = 4;
+    for (const run of runs)
+      for (const point of run) peak = Math.max(peak, point[1]);
     const top = Math.ceil(peak / 4) * 4;
     const yWind = (v) => bottom - (v / top) * lane;
     out.push(
       `<line class="grid" x1="${margin.l}" x2="${right}" y1="${laneTop}" y2="${laneTop}"/><line class="axis" x1="${margin.l}" x2="${right}" y1="${bottom}" y2="${bottom}"/>`,
       ...[0, top / 2, top].map((v) => `<text class="tick" x="${right + 8}" y="${yWind(v) + 4}">${v}</text>`),
-      `<g clip-path="url(#${clip})">`,
-      ...runs.map((run) => {
-        const path = linePath(run, x, yWind);
-        return `<path class="wind-area" d="${path}L${x(run.at(-1)[0]).toFixed(1)} ${bottom}L${x(run[0][0]).toFixed(1)} ${bottom}Z"/><path class="wind" d="${path}"/>`;
-      }),
-      `</g><text class="unit" x="${margin.l + 6}" y="${laneTop + 13}">Wind speed, m/s</text>`
+      `<g clip-path="url(#${clip})">`
     );
+    for (const run of runs) {
+      const path = linePath(run, x, yWind);
+      out.push(`<path class="wind-area" d="${path}L${x(run.at(-1)[0]).toFixed(1)} ${bottom}L${x(run[0][0]).toFixed(1)} ${bottom}Z"/><path class="wind" d="${path}"/>`);
+    }
+    out.push(`</g><text class="unit" x="${margin.l + 6}" y="${laneTop + 13}">Wind speed, m/s</text>`);
   }
   out.push(`<g clip-path="url(#${clip})">`);
   for (const line of lines)
@@ -208,7 +207,10 @@ export function drawChart(host, options) {
   if (!spark) out.push(`<line class="cross" y1="${margin.t}" y2="${bottom}" visibility="hidden"/>`);
 
   const markup = `<svg width="${width}" height="${height}" viewBox="0 0 ${width} ${height}" role="img" aria-label="${esc(options.label || "CO₂ chart")}">${out.join("")}</svg><div class="tip" hidden></div>`;
-  if (state.markup !== markup) {
+  const changed = state.markup !== markup;
+  if (changed) {
+    cancelAnimationFrame(state.frame);
+    state.frame = null;
     host.innerHTML = markup;
     state.markup = markup;
   }
@@ -235,12 +237,6 @@ export function drawChart(host, options) {
 
   const tip = host.lastElementChild;
   const cross = svg.querySelector(".cross");
-  const pointer = (event) =>
-    Math.max(margin.l, Math.min(right, event.clientX - svg.getBoundingClientRect().left));
-  const hideTip = () => {
-    tip.hidden = true;
-    cross.setAttribute("visibility", "hidden");
-  };
   const showTip = (px) => {
     const t = time(px);
     const row = (mark, name, value) => `<span>${mark}${esc(name)}<em>${value}</em></span>`;
@@ -261,25 +257,16 @@ export function drawChart(host, options) {
     cross.setAttribute("x2", px);
     cross.setAttribute("visibility", "visible");
   };
-  hideTip();
-
-  svg.onpointermove = (event) => {
-    const px = pointer(event);
+  // The SVG can stay identical while the underlying readings or selection change.
+  state.move = (px) => {
     if (!state.drag) return showTip(px);
     const t = Math.round(time(px) / SNAP_MS) * SNAP_MS;
     const clamped = Math.max(range[0], Math.min(range[1], t));
     state.drag.window = [state.drag.anchor, clamped].sort((a, b) => a - b);
     placeWindow(state.drag.window);
   };
-  svg.onpointerleave = hideTip;
-  if (!onSelect) return;
-  svg.style.cursor = "crosshair";
-  svg.style.touchAction = "pan-y";
-  svg.onpointerdown = (event) => {
-    if (event.button) return;
-    const px = pointer(event);
+  state.start = (px, reach) => {
     const selected = state.options.window;
-    const reach = event.pointerType === "touch" ? 22 : 10;
     const distances = selected ? selected.map((t) => Math.abs(x(t) - px)) : [];
     const edge = distances.indexOf(Math.min(...distances));
     const anchor =
@@ -287,15 +274,55 @@ export function drawChart(host, options) {
         ? selected[1 - edge] // Hold the opposite edge while this handle moves.
         : Math.max(range[0], Math.min(range[1], Math.round(time(px) / SNAP_MS) * SNAP_MS));
     state.drag = { anchor };
+  };
+  if (!changed) return;
+
+  let rect;
+  let latestX;
+  const measure = () => (rect = svg.getBoundingClientRect());
+  const pointer = (event) =>
+    Math.max(margin.l, Math.min(right, event.clientX - (rect || measure()).left));
+  const cancelMove = () => {
+    cancelAnimationFrame(state.frame);
+    state.frame = null;
+  };
+  const move = () => {
+    state.frame = null;
+    state.move(latestX);
+  };
+  const hideTip = () => {
+    cancelMove();
+    tip.hidden = true;
+    cross.setAttribute("visibility", "hidden");
+  };
+  svg.onpointerenter = measure;
+  svg.onpointermove = (event) => {
+    latestX = pointer(event);
+    state.frame ??= requestAnimationFrame(move);
+  };
+  svg.onpointerleave = () => {
+    if (!state.drag) hideTip();
+  };
+  if (!onSelect) return;
+  svg.style.cursor = "crosshair";
+  svg.style.touchAction = "pan-y";
+  svg.onpointerdown = (event) => {
+    if (event.button) return;
+    measure();
+    state.start(pointer(event), event.pointerType === "touch" ? 22 : 10);
     hideTip();
     svg.setPointerCapture(event.pointerId);
   };
   const finish = (commit) => () => {
     const drag = state.drag;
     if (!drag) return;
+    if (state.frame != null) {
+      cancelMove();
+      if (commit) move(); // A fast drag can end before the next frame.
+    }
     state.drag = null;
     if (commit && drag.window && drag.window[1] - drag.window[0] >= MIN_WINDOW_MS)
-      state.options.onSelect(drag.window);
+      state.options.onSelect?.(drag.window);
     drawChart(host, state.options);
   };
   svg.onpointerup = finish(true);
@@ -306,6 +333,9 @@ export function drawChart(host, options) {
 export function drawScatter(host, { fmt, points }) {
   const width = Math.round(host.clientWidth);
   if (!width) return;
+  const key = JSON.stringify([width, fmt.key, points]);
+  if (host.firstElementChild && host.scatterKey === key) return;
+  host.scatterKey = key;
   const height = 180;
   const margin = { l: 32, r: 12, t: 30, b: 26 };
   const top = Math.max(0.5, Math.ceil(Math.max(...points.map((p) => p.ach)) / 0.5) * 0.5);
@@ -336,6 +366,9 @@ export function drawScatter(host, { fmt, points }) {
 export function drawProfile(host, { fmt, intervals }) {
   const width = Math.round(host.clientWidth - 32);
   if (width <= 0) return;
+  const key = JSON.stringify([width, fmt.key, intervals]);
+  if (host.firstElementChild && host.profileKey === key) return;
+  host.profileKey = key;
   const height = 116;
   const margin = { l: 28, r: 4, t: 30, b: 22 };
   const hour = (text) => Number(text.slice(0, 2)) + Number(text.slice(3)) / 60;

@@ -59,7 +59,7 @@ def _co2_entity(hass, current=None):
     )
 
 
-def _building_schema(hass, current=None):
+def _building_schema():
     outdoor = {
         vol.Required("outdoor_co2_mode"): selector.SelectSelector(
             {
@@ -68,7 +68,6 @@ def _building_schema(hass, current=None):
                 "translation_key": "outdoor_co2_mode",
             }
         ),
-        vol.Optional("outdoor_co2_entity"): _co2_entity(hass, current),
         vol.Required("baseline_ppm"): _number(1, 5000, "ppm"),
     }
     weather = {
@@ -126,13 +125,17 @@ def _building_error(values, rooms):
     return None
 
 
-def _room_schema(hass, add_more, current=None):
+def _room_schema(hass, add_more, old, values):
+    # Keep rooms saved below the new minimum editable.
+    minimum = min(0.1, old["volume_m3"]) if old else 0.1
+    exclusions = {vol.Optional(key): _entity("binary_sensor") for key in GATES}
     fields = {
         vol.Required("name"): str,
-        vol.Required("co2_entity"): _co2_entity(hass, current),
-        vol.Required("volume_m3"): _number(0.01, 1e6, "m³"),
-        vol.Optional("occupancy_entity"): _entity("binary_sensor"),
-        vol.Optional("window_entity"): _entity("binary_sensor"),
+        vol.Required("co2_entity"): _co2_entity(hass, old and old["co2_entity"]),
+        vol.Required("volume_m3"): _number(minimum, 1e6, "m³"),
+        vol.Required("exclusions", default=dict): section(
+            vol.Schema(exclusions), {"collapsed": not any(values.get(key) for key in GATES)}
+        ),
     }
     if add_more:
         fields[vol.Optional("add_another", default=False)] = bool
@@ -152,12 +155,8 @@ class _Forms:
             values = _flatten_building(user_input)
             values["name"] = values["name"].strip()
             mode = values["outdoor_co2_mode"]
-            if mode != "sensor":
-                values["outdoor_co2_entity"] = None
             if not values["name"]:
                 errors["name"] = "empty_name"
-            elif mode == "sensor" and not values["outdoor_co2_entity"]:
-                errors["base"] = "missing_outdoor_sensor"
             elif mode == "open_meteo" and (
                 self.hass.config.latitude is None or self.hass.config.longitude is None
             ):
@@ -173,22 +172,51 @@ class _Forms:
             elif error := _building_error(values, self.pending["rooms"]):
                 errors["base"] = error
             else:
+                values["outdoor_co2_entity"] = (
+                    self.pending.get("outdoor_co2_entity") if mode == "sensor" else None
+                )
                 self.pending.update(values)
-                if self.editing:
-                    return await self.async_step_init()
-                return await self.async_step_room()
-        schema = _building_schema(self.hass, self.pending.get("outdoor_co2_entity"))
+                if mode == "sensor":
+                    return await self.async_step_outdoor_sensor()
+                return await self._after_building()
+        schema = _building_schema()
         return self.async_show_form(
             step_id=step,
             errors=errors,
             data_schema=self.add_suggested_values_to_schema(schema, _suggestions(schema, values)),
         )
 
+    async def async_step_outdoor_sensor(self, user_input=None):
+        errors = {}
+        if user_input is not None:
+            if error := _building_error({**self.pending, **user_input}, self.pending["rooms"]):
+                errors["base"] = error
+            else:
+                self.pending.update(user_input)
+                return await self._after_building()
+        current = self.pending["outdoor_co2_entity"]
+        schema = vol.Schema({vol.Required("outdoor_co2_entity"): _co2_entity(self.hass, current)})
+        return self.async_show_form(
+            step_id="outdoor_sensor",
+            errors=errors,
+            data_schema=self.add_suggested_values_to_schema(
+                schema, _suggestions(schema, user_input or self.pending)
+            ),
+        )
+
+    async def _after_building(self):
+        if self.editing:
+            self.unsaved = True
+            return await self.async_step_init()
+        return await self.async_step_room()
+
     async def async_step_room(self, user_input=None):
         rooms = self.pending["rooms"]
         old = next((r for r in rooms if r["id"] == self.room_id), None)
         errors = {}
         if user_input is not None:
+            user_input = dict(user_input)
+            user_input.update(user_input.pop("exclusions", {}))
             name = user_input["name"].strip()
             others = [r for r in rooms if r is not old]
             if not name:
@@ -214,18 +242,17 @@ class _Forms:
                     rooms.append({**room, "id": uuid4().hex, "color": color})
                 self.room_id = None
                 if self.editing:
+                    self.unsaved = True
                     return await self.async_step_init()
                 if more:
                     return await self.async_step_room()
                 return self.async_create_entry(title=self.pending["name"], data=self.pending)
-        values = user_input or old or {}
+        values = user_input or old or {"volume_m3": 30}
+        schema = _room_schema(self.hass, not self.editing, old, values)
         return self.async_show_form(
             step_id="room",
             errors=errors,
-            data_schema=self.add_suggested_values_to_schema(
-                _room_schema(self.hass, not self.editing, old and old["co2_entity"]),
-                {k: v for k, v in values.items() if v is not None},
-            ),
+            data_schema=self.add_suggested_values_to_schema(schema, _suggestions(schema, values)),
         )
 
 
@@ -248,6 +275,26 @@ class OptionsFlow(_Forms, config_entries.OptionsFlowWithReload):
     """Edit settings without losing stable room IDs or the saved schedule."""
 
     editing = True
+    unsaved = False
+
+    def _summary(self):
+        config = self.pending
+        rooms = config["rooms"]
+        volume = config["building_volume_m3"]
+        if volume is None:
+            volume_text = f"{fsum(r['volume_m3'] for r in rooms):g} m³ (room total)"
+        else:
+            volume_text = f"{volume:g} m³"
+        if config["outdoor_co2_mode"] == "sensor":
+            source = config["outdoor_co2_entity"]
+        elif config["outdoor_co2_mode"] == "open_meteo":
+            source = "Open-Meteo Air Quality"
+        else:
+            source = f"{config['baseline_ppm']:g} ppm fallback"
+        room_text = "1 room" if len(rooms) == 1 else f"{len(rooms)} rooms"
+        if 1 <= len(rooms) <= 2:
+            room_text += f" ({', '.join(r['name'] for r in rooms)})"
+        return f"{config['name']} · {volume_text} · Outdoor CO₂: {source} · {room_text}"
 
     async def async_step_init(self, user_input=None):
         if not hasattr(self, "pending"):
@@ -260,13 +307,27 @@ class OptionsFlow(_Forms, config_entries.OptionsFlowWithReload):
         choices = ["building", "room", "edit_room"]
         if len(self.pending["rooms"]) > 1:
             choices.append("remove_room")
-        return self.async_show_menu(step_id="init", menu_options=[*choices, "save"])
+        return self.async_show_menu(
+            step_id="init",
+            menu_options=[*choices, "save"],
+            description_placeholders={
+                "summary": self._summary(),
+                "save_note": (
+                    "You have unsaved changes — choose Save changes to apply them."
+                    if self.unsaved
+                    else "Choose Save changes from the menu after making edits."
+                ),
+            },
+        )
 
     async def async_step_building(self, user_input=None):
         return await self._building("building", user_input)
 
     def _choose_room(self, step):
-        options = [{"label": r["name"], "value": r["id"]} for r in self.pending["rooms"]]
+        options = [
+            {"label": f"{r['name']} ({r['volume_m3']:g} m³)", "value": r["id"]}
+            for r in self.pending["rooms"]
+        ]
         return self.async_show_form(
             step_id=step,
             data_schema=vol.Schema(
@@ -288,6 +349,7 @@ class OptionsFlow(_Forms, config_entries.OptionsFlowWithReload):
         if len(self.pending["rooms"]) > 1:
             if user_input is None:
                 return self._choose_room("remove_room")
+            self.unsaved = True
             self.pending["rooms"] = [
                 r for r in self.pending["rooms"] if r["id"] != user_input["room_id"]
             ]

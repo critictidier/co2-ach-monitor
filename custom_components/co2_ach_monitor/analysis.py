@@ -1,8 +1,8 @@
 """Convert Recorder events to WebSocket and sensor results off the event loop."""
 
 from heapq import merge
-from itertools import groupby
-from math import fsum
+from itertools import groupby, pairwise
+from math import ceil, fsum
 from operator import itemgetter
 from statistics import quantiles
 
@@ -15,6 +15,10 @@ from .math_engine import (
     time_mean,
     time_mean_and_coverage,
 )
+
+_MINUTE_MS = 60000
+_DAY_MS = 86400000
+_MAX_CHART_POINTS = 720
 
 
 def volume_info(config):
@@ -56,6 +60,51 @@ def _hourly_outdoor(points, start_ms, end_ms):
     if stop is not None and stop < end_ms:
         result.append([stop, None])
     return result
+
+
+def _chart_points(points, start_ms, end_ms):
+    """Thin a dense [ms, value] step function for drawing.
+
+    Each bucket holds its time-weighted mean, so means that clients derive from
+    the chart still agree. Outages keep their exact limits, as do the first and
+    last measurement of every uninterrupted stretch.
+    """
+    if len(points) <= _MAX_CHART_POINTS:
+        return points
+    span = end_ms - start_ms
+    if span <= 3 * _DAY_MS:
+        width = 2 * _MINUTE_MS
+    elif span <= 10 * _DAY_MS:
+        width = 5 * _MINUTE_MS
+    else:
+        width = max(15 * _MINUTE_MS, ceil(span / 2880))
+    # Short intervals keep as much detail as the limit allows.
+    width = min(width, max(1, ceil(span / _MAX_CHART_POINTS)))
+    result = []
+    for missing, group in groupby(points, key=lambda point: point[1] is None):
+        if missing:
+            result.extend(group)
+        else:
+            result.extend(_bucket_means(list(group), start_ms, width))
+    return result if len(result) < len(points) else points
+
+
+def _bucket_means(points, start_ms, width):
+    """Average one uninterrupted stretch without its exact first and last point."""
+    pieces = []  # Start, end, value. Split where a state crosses into another bucket.
+    for (ts, value), (following, _) in pairwise(points[1:]):
+        edge = ts + width - (ts - start_ms) % width
+        whole = following - (following - start_ms) % width
+        # A state held over several buckets needs only one point for all of them.
+        limits = (ts, min(edge, following), max(min(edge, following), whole), following)
+        pieces.extend((a, b, value) for a, b in pairwise(limits) if a < b)
+    result = [points[0]]
+    for _, group in groupby(pieces, key=lambda piece: (piece[0] - start_ms) // width):
+        group = list(group)
+        first, end = group[0][0], group[-1][1]
+        mean = fsum(value * (b - a) for a, b, value in group) / (end - first)
+        result.append([first, round(mean, 3)])
+    return [*result, points[-1]] if len(points) > 1 else result
 
 
 def _synchronized(series, factors=None):
@@ -105,6 +154,9 @@ def analyze(config, data, start, end, fit=None, subperiods=None, model_points=()
             if value is not None or (result and result[-1][1] is not None):
                 result.append([milliseconds(t), value])
         return result
+
+    def chart(points):
+        return _chart_points(wire(points), start_ms, end_ms)
 
     def source(name):
         return data.get(config.get(name), [])
@@ -189,7 +241,7 @@ def analyze(config, data, start, end, fit=None, subperiods=None, model_points=()
         summaries.append(
             {
                 **{k: room[k] for k in ("id", "name", "color", "volume_m3")},
-                "co2": wire(trace),
+                "co2": chart(trace),
                 "mean_co2_ppm": mean(trace),
                 **decay(room["id"], [room]),
             }
@@ -238,11 +290,11 @@ def analyze(config, data, start, end, fit=None, subperiods=None, model_points=()
         **baseline_info,
         **volumes,
         "total_volume_m3": volume,
-        "weighted_co2": wire(traces["building"]),
-        "outdoor_co2": outdoor_wire or [],
-        "wind_speed": wire(wind),
-        "indoor_temp": wire(indoor),
-        "outdoor_temp": wire(outside),
+        "weighted_co2": chart(traces["building"]),
+        "outdoor_co2": _chart_points(outdoor_wire or [], start_ms, end_ms),
+        "wind_speed": chart(wind),
+        "indoor_temp": chart(indoor),
+        "outdoor_temp": chart(outside),
         **building,
         "average": average,
         "heat_loss": {

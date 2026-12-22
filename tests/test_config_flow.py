@@ -7,6 +7,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+import voluptuous as vol
 
 from custom_components.co2_ach_monitor.const import DEFAULTS, DOMAIN, SOURCES, settings
 
@@ -104,16 +105,19 @@ def test_sections_round_trip_and_selectors(flow):
     }
     values = {**setup.suggestions, "building_volume_m3": 40}
     values["outdoor_co2"]["outdoor_co2_mode"] = "sensor"
-    values["outdoor_co2"]["outdoor_co2_entity"] = "sensor.outside"
+    for key in ("daily_co2_liters", "building_volume_m3"):
+        assert fields[key].config["step"] == "any"
     values["advanced"]["daily_co2_low_liters"] = 1500
     invalid = asyncio.run(setup.async_step_user(schema(values)))
     assert invalid["errors"] == {"base": "invalid_range"}
     assert setup.suggestions == values
     values["advanced"]["daily_co2_low_liters"] = 700
-    room = asyncio.run(setup.async_step_user(schema(values)))
+    sensor = asyncio.run(setup.async_step_user(schema(values)))
+    assert sensor["step_id"] == "outdoor_sensor"
+    room = asyncio.run(setup.async_step_outdoor_sensor({"outdoor_co2_entity": "sensor.outside"}))
     assert room["step_id"] == "room"
     for selector in (
-        fields["outdoor_co2"].schema.schema["outdoor_co2_entity"],
+        sensor["data_schema"].schema["outdoor_co2_entity"],
         room["data_schema"].schema["co2_entity"],
     ):
         assert selector.config == {
@@ -151,16 +155,26 @@ def test_options_validation_edit_and_clear(flow):
     asyncio.run(options.async_step_init())
     asyncio.run(options.async_step_building())
     values = options.suggestions
-    assert values["outdoor_co2"]["outdoor_co2_entity"] == "sensor.outside"
+    assert "outdoor_co2_entity" not in values["outdoor_co2"]
     assert values["outdoor_co2"]["outdoor_co2_mode"] == "sensor"
     assert values["building_volume_m3"] == 60
-    for volume, sensor, expected in [
-        (59, "sensor.outside", "building_too_small"),
-        (60, "sensor.office", "indoor_outdoor_conflict"),
-    ]:
-        values["building_volume_m3"] = volume
-        values["outdoor_co2"]["outdoor_co2_entity"] = sensor
-        assert asyncio.run(options.async_step_building(values))["errors"] == {"base": expected}
+    values["building_volume_m3"] = 59
+    assert asyncio.run(options.async_step_building(values))["errors"] == {
+        "base": "building_too_small"
+    }
+    values["building_volume_m3"] = 60
+    assert asyncio.run(options.async_step_building(values))["step_id"] == "outdoor_sensor"
+    assert options.suggestions == {"outdoor_co2_entity": "sensor.outside"}
+    conflict = {"outdoor_co2_entity": "sensor.office"}
+    invalid = asyncio.run(options.async_step_outdoor_sensor(conflict))
+    assert invalid["errors"] == {"base": "indoor_outdoor_conflict"}
+    assert options.suggestions == conflict
+    assert options.pending["outdoor_co2_entity"] == "sensor.outside"
+    menu = asyncio.run(options.async_step_outdoor_sensor({"outdoor_co2_entity": "sensor.outside"}))
+    assert menu["step_id"] == "init"
+    assert menu["description_placeholders"]["summary"] == (
+        "House · 60 m³ · Outdoor CO₂: sensor.outside · 2 rooms (Office, Hall)"
+    )
     asyncio.run(options.async_step_edit_room({"room_id": "one"}))
     assert asyncio.run(options.async_step_room({**ROOM, "volume_m3": 31}))["errors"] == {
         "base": "building_too_small"
@@ -206,7 +220,13 @@ def test_outdoor_mode_selector_validation_and_save(flow, editing, mode):
     if editing:
         form = flow.OptionsFlow()
         form.config_entry = SimpleNamespace(
-            title="Home", data={"name": "Home", "rooms": [{**ROOM, "id": "one"}]}, options={}
+            title="Home",
+            data={
+                "name": "Home",
+                "rooms": [{**ROOM, "id": "one"}],
+                "outdoor_co2_entity": "sensor.old",
+            },
+            options={},
         )
         asyncio.run(form.async_step_init())
         step = form.async_step_building
@@ -223,18 +243,125 @@ def test_outdoor_mode_selector_validation_and_save(flow, editing, mode):
     }
     values = form.suggestions
     outdoor = values["outdoor_co2"]
-    assert outdoor == {"outdoor_co2_mode": "fallback", "baseline_ppm": 420}
+    assert list(group.schema.schema) == ["outdoor_co2_mode", "baseline_ppm"]
+    assert outdoor == {"outdoor_co2_mode": "sensor" if editing else "fallback", "baseline_ppm": 420}
     outdoor["outdoor_co2_mode"] = mode
-    if mode == "sensor":
-        assert asyncio.run(step(schema(values)))["errors"] == {"base": "missing_outdoor_sensor"}
     if mode == "open_meteo":
         for coordinate in ("latitude", "longitude"):
             setattr(form.hass.config, coordinate, None)
             assert asyncio.run(step(schema(values)))["errors"] == {"base": "missing_ha_location"}
             setattr(form.hass.config, coordinate, 0)
-    outdoor["outdoor_co2_entity"] = "sensor.outside" if mode == "sensor" else ROOM["co2_entity"]
     result = asyncio.run(step(schema(values)))
+    if mode == "sensor":
+        assert result["step_id"] == "outdoor_sensor"
+        picker = result["data_schema"]
+        assert list(picker.schema) == ["outdoor_co2_entity"]
+        with pytest.raises(vol.Invalid):
+            picker({})
+        assert form.suggestions == ({"outdoor_co2_entity": "sensor.old"} if editing else {})
+        if editing:
+            assert "sensor.old" in picker.schema["outdoor_co2_entity"].config["include_entities"]
+        result = asyncio.run(
+            form.async_step_outdoor_sensor(picker({"outdoor_co2_entity": "sensor.outside"}))
+        )
     assert result["step_id"] == ("init" if editing else "room")
     saved = asyncio.run(form.async_step_save() if editing else form.async_step_room(dict(ROOM)))
     assert saved["data"]["outdoor_co2_mode"] == mode
     assert saved["data"]["outdoor_co2_entity"] == ("sensor.outside" if mode == "sensor" else None)
+
+
+@pytest.mark.parametrize("gate", ["occupancy_entity", "window_entity"])
+def test_room_exclusions_and_volume_round_trip(flow, gate):
+    setup = flow.ConfigFlow()
+    asyncio.run(setup.async_step_user())
+    form = asyncio.run(setup.async_step_user(setup.suggestions))
+    schema = form["data_schema"]
+    assert setup.suggestions == {"volume_m3": 30, "exclusions": {}}
+    assert schema.schema["volume_m3"].config["min"] == 0.1
+    assert schema.schema["volume_m3"].config["step"] == "any"
+    assert schema.schema["exclusions"].options["collapsed"]
+    exclusions = {gate: "binary_sensor.gate"}
+    values = {**ROOM, "volume_m3": 32.75, "exclusions": exclusions}
+    invalid = asyncio.run(setup.async_step_room(schema({**values, "name": " "})))
+    assert invalid["errors"] == {"name": "empty_name"}
+    assert setup.suggestions["exclusions"] == exclusions
+    assert setup.suggestions["volume_m3"] == 32.75
+    assert not invalid["data_schema"].schema["exclusions"].options["collapsed"]
+    data = asyncio.run(setup.async_step_room(schema(values)))["data"]
+    (room,) = data["rooms"]
+    assert "exclusions" not in room and room[gate] == exclusions[gate]
+
+    options = flow.OptionsFlow()
+    options.config_entry = SimpleNamespace(title="Home", data=data, options={})
+    asyncio.run(options.async_step_init())
+    choice = {"room_id": room["id"]}
+    edit = asyncio.run(options.async_step_edit_room(choice))
+    assert options.suggestions == values
+    assert not edit["data_schema"].schema["exclusions"].options["collapsed"]
+    cleared = edit["data_schema"]({**values, "exclusions": {}})
+    menu = asyncio.run(options.async_step_room(cleared))
+    assert menu["description_placeholders"]["save_note"].startswith("You have unsaved changes")
+    edit = asyncio.run(options.async_step_edit_room(choice))
+    assert edit["data_schema"].schema["exclusions"].options["collapsed"]
+    assert options.suggestions["exclusions"] == {}
+    assert options.pending["rooms"][0][gate] is None
+    assert room[gate] == exclusions[gate]
+
+
+def test_options_summary_save_notice_and_choices(flow):
+    options = flow.OptionsFlow()
+    options.config_entry = SimpleNamespace(
+        title="Home",
+        data={"name": "Home", "rooms": [{**ROOM, "id": "first", "color": "blue"}]},
+        options={},
+    )
+    menu = asyncio.run(options.async_step_init())
+    assert menu["description_placeholders"] == {
+        "summary": "Home · 30 m³ (room total) · Outdoor CO₂: 420 ppm fallback · 1 room (Office)",
+        "save_note": "Choose Save changes from the menu after making edits.",
+    }
+    asyncio.run(options.async_step_building())
+    values = options.suggestions
+    values["building_volume_m3"] = 185
+    values["outdoor_co2"]["outdoor_co2_mode"] = "open_meteo"
+    menu = asyncio.run(options.async_step_building(values))
+    prefix = "Home · 185 m³ · Outdoor CO₂: Open-Meteo Air Quality · "
+    note = "You have unsaved changes — choose Save changes to apply them."
+    assert menu["description_placeholders"] == {
+        "summary": prefix + "1 room (Office)",
+        "save_note": note,
+    }
+    for name in ("Hall", "Study"):
+        asyncio.run(options.async_step_room())
+        assert options.suggestions == {"volume_m3": 30, "exclusions": {}}
+        menu = asyncio.run(
+            options.async_step_room(
+                {"name": name, "volume_m3": 35.5, "co2_entity": f"sensor.{name.lower()}"}
+            )
+        )
+    assert menu["description_placeholders"] == {"summary": prefix + "3 rooms", "save_note": note}
+    for step in (options.async_step_edit_room, options.async_step_remove_room):
+        form = asyncio.run(step())
+        choices = form["data_schema"].schema["room_id"].config["options"]
+        assert [choice["label"] for choice in choices] == [
+            "Office (30 m³)",
+            "Hall (35.5 m³)",
+            "Study (35.5 m³)",
+        ]
+    menu = asyncio.run(options.async_step_remove_room({"room_id": "first"}))
+    assert menu["description_placeholders"] == {
+        "summary": prefix + "2 rooms (Hall, Study)",
+        "save_note": note,
+    }
+
+
+def test_legacy_small_room_remains_editable(flow):
+    options = flow.OptionsFlow()
+    room = {**ROOM, "id": "one", "volume_m3": 0.05}
+    options.config_entry = SimpleNamespace(
+        title="Home", data={"name": "Home", "rooms": [room]}, options={}
+    )
+    asyncio.run(options.async_step_init())
+    form = asyncio.run(options.async_step_edit_room({"room_id": "one"}))
+    assert options.suggestions["volume_m3"] == 0.05
+    assert form["data_schema"].schema["volume_m3"].config["min"] == 0.05
