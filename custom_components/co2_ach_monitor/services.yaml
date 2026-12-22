@@ -1,0 +1,38 @@
+refresh_analysis:
+  fields:
+    entry_id:
+      selector:
+        config_entry:
+          integration: co2_ach_monitor
+
+analyze_decay:
+  fields:
+    entry_id:
+      selector:
+        config_entry:
+          integration: co2_ach_monitor
+    room_id:
+      example: "building"
+      selector:
+        text:
+    start_iso:
+      required: true
+      example: "2026-01-01T00:00:00Z"
+      selector:
+        text:
+    end_iso:
+      required: true
+      example: "2026-01-01T08:00:00Z"
+      selector:
+        text:
+    baseline_ppm:
+      selector:
+        number:
+          min: 1
+          max: 10000
+          unit_of_measurement: ppm
+          mode: box
+    refine:
+      default: false
+      selector:
+        boolean:

@@ -1,0 +1,477 @@
+/* Shared logic for the panel and the card: API calls, formatting, series maths and DOM patching. */
+
+export const DOMAIN = "co2_ach_monitor";
+export const PANEL_URL = "/co2-ach-monitor";
+export const SETTINGS_URL = `/config/integrations/integration/${DOMAIN}`;
+export const MINUTE = 60e3;
+export const HOUR = 60 * MINUTE;
+export const DAY = 24 * HOUR;
+export const MIN_WINDOW_MS = 25 * MINUTE;
+/** Longest silence drawn as a continuous line. Explicit nulls always break it. */
+export const CO2_GAP_MS = 2 * HOUR;
+export const WIND_GAP_MS = 6 * HOUR;
+const HEAT_FACTOR = 0.336;
+const USABLE_R2 = 0.8;
+
+export const isNum = (v) => typeof v === "number" && Number.isFinite(v);
+
+/* ---------- Home Assistant ---------- */
+
+/** Send one documented command. The entry is omitted only for the very first get_config. */
+export const callApi = (hass, command, entryId, fields = {}) =>
+  hass.callWS({
+    type: `${DOMAIN}/${command}`,
+    ...(entryId ? { entry_id: entryId } : {}),
+    ...fields,
+  });
+
+export const iso = (ms) => new Date(ms).toISOString();
+
+export const getSeries = (hass, entryId, start, end) =>
+  callApi(hass, "get_series", entryId, { start_iso: iso(start), end_iso: iso(end) });
+
+export function errorText(err) {
+  const text = {
+    unauthorized: "You do not have access to this building or its sensors.",
+    not_found: "This building was not found. It may have been removed or is still starting.",
+    unknown_error: "Home Assistant could not complete the analysis. Check its log for details.",
+  }[err?.code];
+  return text || err?.message || "Home Assistant did not respond.";
+}
+
+export function navigate(path) {
+  history.pushState(null, "", path);
+  window.dispatchEvent(
+    new CustomEvent("location-changed", { detail: { replace: false }, bubbles: true, composed: true })
+  );
+}
+
+/* ---------- Markup ---------- */
+
+const ENTITIES = { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" };
+export const esc = (text) => String(text ?? "").replace(/[&<>"']/g, (c) => ENTITIES[c]);
+
+// Match the stored palette (const.COLORS) by value so removing a room never reassigns its neighbours.
+const ROOM_PALETTE = ["#4269D0", "#D06800", "#009F82", "#A463F2", "#C99000", "#E43872"];
+export function roomColor(room, index) {
+  const color = typeof room.color === "string" ? room.color : "";
+  const slot = ROOM_PALETTE.indexOf(color.toUpperCase());
+  if (slot >= 0) return `var(--co2-series-${slot + 1}, ${color})`;
+  if (/^(#[\da-f]{3,8}|[a-z]+|var\(--[\w-]+\)|(rgb|hsl)a?\([\d\s.,%/]+\))$/i.test(color)) return color;
+  return `var(--co2-series-${(index % 6) + 1}, var(--primary-color))`;
+}
+
+/** Update a subtree in place, so focus, scroll position and half-typed values survive. */
+export function morph(target, html) {
+  const template = document.createElement("template");
+  template.innerHTML = html;
+  syncChildren(target, template.content);
+}
+
+function syncChildren(from, to) {
+  const keyed = new Map();
+  for (const el of from.children) if (el.dataset?.key) keyed.set(el.dataset.key, el);
+  let current = from.firstChild;
+  for (const next of [...to.childNodes]) {
+    const key = next.dataset?.key;
+    let match = key ? keyed.get(key) : current?.dataset?.key ? null : current;
+    if (match && match.nodeName !== next.nodeName) match = null;
+    if (!match) {
+      from.insertBefore(next, current);
+      continue;
+    }
+    if (match !== current) from.insertBefore(match, current);
+    syncNode(match, next);
+    current = match.nextSibling;
+  }
+  while (current) {
+    const next = current.nextSibling;
+    current.remove();
+    current = next;
+  }
+}
+
+function syncNode(node, next) {
+  if (node.nodeType !== Node.ELEMENT_NODE) {
+    if (node.nodeValue !== next.nodeValue) node.nodeValue = next.nodeValue;
+    return;
+  }
+  for (const { name } of [...node.attributes]) if (!next.hasAttribute(name)) node.removeAttribute(name);
+  for (const { name, value } of next.attributes)
+    if (node.getAttribute(name) !== value) node.setAttribute(name, value);
+  if (node.hasAttribute("data-host")) return; // Charts own their content.
+  syncChildren(node, next);
+  if (node.localName === "input") {
+    const value = next.getAttribute("value") ?? "";
+    if (node.value !== value && node.getRootNode().activeElement !== node) node.value = value;
+  } else if (node.localName === "select" && node.dataset.value !== undefined) {
+    node.value = node.dataset.value;
+  }
+}
+
+/* ---------- Formatting in the user's Home Assistant locale and time zone ---------- */
+
+const NUMBER_LOCALES = {
+  comma_decimal: ["en-US"],
+  decimal_comma: ["de"],
+  space_comma: ["fr"],
+  quote_decimal: ["de-CH"],
+  none: ["en-US"],
+  system: undefined,
+};
+
+export class Formatter {
+  constructor(hass) {
+    const locale = hass?.locale || {};
+    this.language = locale.language || hass?.language || "en";
+    this.numberLocale =
+      locale.number_format in NUMBER_LOCALES ? NUMBER_LOCALES[locale.number_format] : this.language;
+    this.timeZone =
+      (locale.time_zone === "server" && hass?.config?.time_zone) ||
+      Intl.DateTimeFormat().resolvedOptions().timeZone;
+    this.hour12 = { 12: true, 24: false }[locale.time_format];
+    this.cache = new Map();
+  }
+
+  /** Changes whenever cached, time-zone-dependent results have to be recomputed. */
+  get key() {
+    return [this.language, this.numberLocale, this.timeZone, this.hour12].join("|");
+  }
+
+  num(value, digits = 0) {
+    if (!isNum(value)) return "–";
+    const id = `n${digits}`;
+    if (!this.cache.has(id))
+      this.cache.set(
+        id,
+        new Intl.NumberFormat(this.numberLocale, {
+          minimumFractionDigits: digits,
+          maximumFractionDigits: digits,
+          useGrouping: false,
+        })
+      );
+    return this.cache.get(id).format(value).replace(/^-(?=[0.,]*$)/, "");
+  }
+
+  _date(id, options, locale = this.language) {
+    if (!this.cache.has(id))
+      this.cache.set(id, new Intl.DateTimeFormat(locale, { timeZone: this.timeZone, ...options }));
+    return this.cache.get(id);
+  }
+
+  time(ms) {
+    const hours = this.hour12 === undefined ? {} : { hour12: this.hour12 };
+    return this._date("time", { hour: "2-digit", minute: "2-digit", ...hours }).format(ms);
+  }
+
+  day(ms) {
+    return this._date("day", { day: "numeric", month: "short" }).format(ms);
+  }
+
+  /** Calendar days covered by a half-open interval. */
+  days(start, end, year = false) {
+    const options = { day: "numeric", month: "short", ...(year ? { year: "numeric" } : {}) };
+    return this._date(`days${year}`, options).formatRange(start, Math.max(start, end - 1));
+  }
+
+  parts(ms) {
+    const format = this._date(
+      "parts",
+      {
+        year: "numeric",
+        month: "2-digit",
+        day: "2-digit",
+        hour: "2-digit",
+        minute: "2-digit",
+        second: "2-digit",
+        hourCycle: "h23",
+      },
+      "en-US"
+    );
+    const out = {};
+    for (const { type, value } of format.formatToParts(ms)) out[type] = Number(value);
+    return out;
+  }
+
+  /** Wall-clock time to epoch. Out-of-range days and hours roll over like Date.UTC. */
+  epoch(year, month, day, hour = 0, minute = 0) {
+    const wall = Date.UTC(year, month - 1, day, hour, minute);
+    const offset = (ms) => {
+      const p = this.parts(ms);
+      return Date.UTC(p.year, p.month - 1, p.day, p.hour, p.minute, p.second) - Math.floor(ms / 1000) * 1000;
+    };
+    const guess = wall - offset(wall);
+    return wall - offset(guess);
+  }
+
+  dayStart(ms, shift = 0) {
+    const p = this.parts(ms);
+    return this.epoch(p.year, p.month, p.day + shift);
+  }
+
+  /** Values for native date, time and datetime-local inputs. */
+  inputValue(ms, type) {
+    const p = this.parts(ms);
+    const two = (n) => String(n).padStart(2, "0");
+    const date = `${p.year}-${two(p.month)}-${two(p.day)}`;
+    const time = `${two(p.hour)}:${two(p.minute)}`;
+    return { date, time, "datetime-local": `${date}T${time}` }[type];
+  }
+
+  parseDateTime(value) {
+    const m = /^(\d+)-(\d+)-(\d+)(?:T(\d+):(\d+))?/.exec(value || "");
+    return m ? this.epoch(+m[1], +m[2], +m[3], +(m[4] || 0), +(m[5] || 0)) : null;
+  }
+
+  /** The occurrence of a wall-clock time at or after `from`. */
+  parseTime(value, from) {
+    const m = /^(\d+):(\d+)/.exec(value || "");
+    if (!m) return null;
+    const p = this.parts(from);
+    const at = (shift) => this.epoch(p.year, p.month, p.day + shift, +m[1], +m[2]);
+    return at(0) >= Math.floor(from / MINUTE) * MINUTE ? at(0) : at(1);
+  }
+}
+
+/* ---------- Series: [ms, number | null], each state holds until the next ---------- */
+
+/** Index of the last sample at or before t, or -1. */
+export function indexAt(points, t) {
+  let low = 0;
+  let high = points.length;
+  while (low < high) {
+    const mid = (low + high) >> 1;
+    if (points[mid][0] <= t) low = mid + 1;
+    else high = mid;
+  }
+  return low - 1;
+}
+
+/** Time-weighted mean over covered time, matching the backend's definition. */
+export function timeMean(points, start, end) {
+  let sum = 0;
+  let covered = 0;
+  for (let i = Math.max(0, indexAt(points, start)); i < points.length && points[i][0] < end; i++) {
+    const [t, value] = points[i];
+    if (value === null) continue;
+    const dt = Math.min(points[i + 1]?.[0] ?? end, end) - Math.max(t, start);
+    if (dt > 0) {
+      sum += value * dt;
+      covered += dt;
+    }
+  }
+  return { mean: covered ? sum / covered : null, covered };
+}
+
+export const lastValue = (points) => points.findLast(([, v]) => v !== null)?.[1] ?? null;
+export const hasData = (points) => points.some(([, v]) => v !== null);
+
+/** Local calendar days inside a range, clipped at both ends. */
+export function calendarDays(fmt, start, end) {
+  const days = [];
+  for (let t = start; t < end; ) {
+    const next = Math.min(end, fmt.dayStart(t, 1));
+    days.push([t, next]);
+    t = next;
+  }
+  return days;
+}
+
+/** Bucket means placed mid-bucket. Buckets with too little coverage become gaps. */
+const bucketMeans = (points, buckets, minimum) =>
+  buckets.map(([start, end]) => {
+    const { mean, covered } = timeMean(points, start, end);
+    return [(start + end) / 2, covered >= minimum ? mean : null];
+  });
+
+/** A few evening hours would misrepresent a day, so a daily mean needs half of it. */
+export const dailyMeans = (points, days) => bucketMeans(points, days, DAY / 2);
+
+export function hourlyMeans(points, start, end) {
+  const buckets = [];
+  for (let t = start; t < end; t += HOUR) buckets.push([t, Math.min(end, t + HOUR)]);
+  return bucketMeans(points, buckets, MINUTE);
+}
+
+export function median(values) {
+  const sorted = values.filter(isNum).sort((a, b) => a - b);
+  if (!sorted.length) return null;
+  const mid = sorted.length >> 1;
+  return sorted.length % 2 ? sorted[mid] : (sorted[mid - 1] + sorted[mid]) / 2;
+}
+
+/* ---------- Ventilation ---------- */
+
+/** W/K, or W when a temperature difference is given. */
+export const heatLoss = (ach, volume, deltaT = 1) =>
+  [ach, volume, deltaT].every(isNum) ? HEAT_FACTOR * ach * volume * deltaT : null;
+
+export function averageAch(litersPerDay, volume, ppm, outdoorPpm) {
+  if (![litersPerDay, volume, ppm, outdoorPpm].every(isNum) || ppm <= outdoorPpm) return null;
+  return litersPerDay / 24 / (volume * 1e-3 * (ppm - outdoorPpm));
+}
+
+/** Measured temperatures are usable only when both sensors have readings. */
+export function measuredDelta(config, series) {
+  const usable =
+    config.indoor_temp_entity &&
+    config.outdoor_temp_entity &&
+    hasData(series.indoor_temp) &&
+    hasData(series.outdoor_temp);
+  return usable ? series.heat_loss.delta_t_k : null;
+}
+
+export const quality = (r2) =>
+  r2 >= 0.98
+    ? { cls: "good", icon: "check-circle", text: "Good fit" }
+    : r2 >= 0.9
+      ? { cls: "fair", icon: "alert-circle-outline", text: "Fair fit" }
+      : { cls: "poor", icon: "alert-circle-outline", text: "Poor fit" };
+
+/** Explain why a selection cannot be a decay, or return null when it might be one. */
+export function noFitReason(points, [start, end], config, fmt) {
+  if (end - start < config.min_duration_hours * HOUR) return "Window too short";
+  const inside = points.slice(indexAt(points, start) + 1, indexAt(points, end) + 1);
+  const span = Math.min(20 * MINUTE, (end - start) / 8);
+  const head = timeMean(points, start, start + span).mean ?? inside.find(([, v]) => v !== null)?.[1];
+  const tail = timeMean(points, end - span, end).mean;
+  if (inside.some(([, v]) => v === null) || !isNum(head) || !isNum(tail)) return "Sensor unavailable";
+  if (tail - head > config.min_drop_ppm / 2) return "Rising, room occupied";
+  if (head - tail < config.min_drop_ppm) return `Drop under ${fmt.num(config.min_drop_ppm)} ppm`;
+  return null;
+}
+
+/**
+ * Fit one room. A quick fit holds the baseline at the outdoor level, which can fail
+ * on a clean decay with a raised baseline, so retry once with a free baseline.
+ */
+export async function fitRoom(hass, config, room, window, refine, fmt) {
+  const request = (free) =>
+    callApi(hass, "fit_decay", config.entry_id, {
+      room_id: room.id,
+      start_iso: iso(window[0]),
+      end_iso: iso(window[1]),
+      refine: free,
+    }).catch((err) => {
+      if (err?.code === "invalid_input") return null;
+      throw err;
+    });
+  const usable = (fit) =>
+    fit && fit.ach > 0 && fit.r_squared >= Math.min(USABLE_R2, config.min_r2);
+  const reason = noFitReason(room.co2, window, config, fmt);
+  let fit = await request(refine);
+  if (reason) return { ok: false, reason };
+  if (!usable(fit) && !refine) fit = await request(true);
+  return usable(fit) ? { ok: true, ...fit } : { ok: false, reason: "No clean decay" };
+}
+
+/** Medians across the rooms that produced a valid fit. */
+export function summarizeFits(fits, volume) {
+  const good = fits.filter((fit) => fit?.ok);
+  const ach = median(good.map((fit) => fit.ach));
+  return {
+    count: good.length,
+    ach,
+    baseline: median(good.map((fit) => fit.fitted_baseline_ppm)),
+    r2: median(good.map((fit) => fit.r_squared)),
+    wattsPerKelvin: heatLoss(ach, volume),
+  };
+}
+
+/** A 24-hour view around a window, kept inside the loaded period. */
+export function viewAround([start, end], [from, to]) {
+  const span = Math.max(DAY, (end - start) * 1.2);
+  const right = Math.min(to, (start + end + span) / 2);
+  const left = Math.max(from, right - span);
+  return [left, Math.min(to, left + span)];
+}
+
+/**
+ * Compare the calmest and windiest spells of consecutive days.
+ * days: [{start, end, wind, ppm}] in calendar order. Four-day spells need about three weeks.
+ */
+export function windSpells(days) {
+  const usable = days.filter((d) => isNum(d.wind) && isNum(d.ppm)).length;
+  for (let size = usable >= 20 ? 4 : usable >= 8 ? 2 : 1; size; size >>= 1) {
+    const spells = [];
+    for (let i = 0; i + size <= days.length; i++) {
+      const run = days.slice(i, i + size);
+      if (run.every((d) => isNum(d.wind) && isNum(d.ppm)))
+        spells.push({
+          start: run[0].start,
+          end: run.at(-1).end,
+          wind: run.reduce((sum, d) => sum + d.wind, 0) / size,
+          ppm: run.reduce((sum, d) => sum + d.ppm, 0) / size,
+        });
+    }
+    spells.sort((a, b) => a.wind - b.wind);
+    const calm = spells[0];
+    const windy = spells.findLast((s) => s.start >= calm.end || s.end <= calm.start);
+    if (windy && windy.wind > calm.wind) return { calm, windy };
+  }
+  return null;
+}
+
+/* ---------- Occupant schedules ---------- */
+
+const [AWAY, SLEEP, STAND, PLAY, SIT, COOK, LIGHT] = [
+  "Away",
+  "Sleeping",
+  "Standing tasks",
+  "Play",
+  "Sitting",
+  "Cooking",
+  "Light activity",
+];
+/** Columns are first adult, second adult, child and infant, as in the reference schedule. */
+const CENTRAL = [
+  ["00:00", SLEEP, SLEEP, SLEEP, SLEEP],
+  ["07:30", STAND, STAND, PLAY, PLAY],
+  ["08:30", AWAY, AWAY, AWAY, AWAY],
+  ["12:00", COOK, SIT, SIT, PLAY],
+  ["13:00", LIGHT, SIT, PLAY, PLAY],
+  ["17:00", SIT, COOK, SIT, SIT],
+  ["18:00", SIT, SIT, PLAY, PLAY],
+  ["22:00", SLEEP, SLEEP, SLEEP, SLEEP],
+];
+export const PRESETS = {
+  low: {
+    name: "Low",
+    text: "Everyone out all day",
+    rows: CENTRAL.filter(([start]) => start !== "12:00" && start !== "13:00"),
+  },
+  central: { name: "Central", text: "Out for the morning", rows: CENTRAL },
+  high: {
+    name: "High",
+    text: "Everyone home all day",
+    rows: CENTRAL.map((row) =>
+      row[0] === "08:30" ? ["08:30", "Office tasks", "Cleaning", PLAY, PLAY] : row
+    ),
+  },
+};
+
+/** Apply a preset's daily pattern to the household currently in the table. */
+export function presetSchedule(name, occupants) {
+  let adults = 0;
+  const columns = occupants.map(({ age }) => (age < 3 ? 4 : age < 16 ? 3 : 1 + (adults++ % 2)));
+  return PRESETS[name].rows.map((row) => ({
+    start: row[0],
+    person_activities: columns.map((column) => row[column]),
+  }));
+}
+
+export const toMinutes = (start) => Number(start.slice(0, 2)) * 60 + Number(start.slice(3, 5));
+export const toStart = (minutes) =>
+  `${String(Math.floor(minutes / 60)).padStart(2, "0")}:${String(minutes % 60).padStart(2, "0")}`;
+
+/** An hour after the last row, or the middle of the longest interval late in the day. */
+export function nextStart(rows) {
+  const times = rows.map((row) => toMinutes(row.start)).sort((a, b) => a - b);
+  if (times.at(-1) + 60 < 1440) return toStart(times.at(-1) + 60);
+  let best = [0, 0];
+  times.forEach((t, i) => {
+    const gap = (times[i + 1] ?? 1440) - t;
+    if (gap > best[0]) best = [gap, t];
+  });
+  return best[0] >= 10 ? toStart(best[1] + Math.floor(best[0] / 10) * 5) : null;
+}

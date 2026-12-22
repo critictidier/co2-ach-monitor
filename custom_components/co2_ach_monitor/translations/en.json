@@ -1,0 +1,185 @@
+{
+  "title": "CO2 ACH Monitor",
+  "config": {
+    "step": {
+      "user": {
+        "title": "Building",
+        "description": "The outdoor sensor mean takes priority over the fixed baseline. Without both temperature sensors, heat loss uses the design temperature difference.",
+        "data": {
+          "name": "Building name",
+          "outdoor_co2_entity": "Outdoor CO₂ sensor",
+          "baseline_ppm": "Fixed outdoor CO₂ (ppm)",
+          "daily_co2_liters": "Daily CO₂ production (L/day)",
+          "daily_co2_low_liters": "Low production estimate (L/day)",
+          "daily_co2_high_liters": "High production estimate (L/day)",
+          "averaging_days": "Averaging period (days)",
+          "wind_speed_entity": "Wind speed sensor",
+          "indoor_temp_entity": "Indoor temperature sensor",
+          "outdoor_temp_entity": "Outdoor temperature sensor",
+          "design_delta_t_k": "Design temperature difference (K)",
+          "ppm_uncertainty": "CO₂ sensor uncertainty (±ppm)",
+          "min_duration_hours": "Minimum decay duration (hours)",
+          "min_drop_ppm": "Minimum CO₂ drop (ppm)",
+          "min_r2": "Minimum fit quality (R²)"
+        }
+      },
+      "room": {
+        "title": "Room",
+        "description": "Enter the air volume represented by this sensor. Occupancy and opening sensors exclude affected periods from automatic decay detection.",
+        "data": {
+          "name": "Room name",
+          "co2_entity": "CO₂ sensor",
+          "volume_m3": "Room volume (m³)",
+          "occupancy_entity": "Occupancy sensor",
+          "window_entity": "Window or door sensor",
+          "add_another": "Add another room"
+        }
+      }
+    },
+    "error": {
+      "empty_name": "Enter a name.",
+      "invalid_number": "Enter a finite number.",
+      "invalid_range": "The high estimate must be at least as large as the low estimate.",
+      "duplicate_room": "Choose a different room name.",
+      "duplicate_sensor": "This CO₂ sensor is already assigned to a room."
+    }
+  },
+  "options": {
+    "step": {
+      "init": {
+        "title": "Building and rooms",
+        "menu_options": {
+          "building": "Edit building settings",
+          "room": "Add a room",
+          "edit_room": "Edit a room",
+          "remove_room": "Remove a room",
+          "save": "Save changes"
+        }
+      },
+      "building": {
+        "title": "Edit building settings",
+        "description": "Clear the outdoor CO₂ sensor to use the fixed baseline. Clear either temperature sensor to use the design temperature difference. Choose Save changes from the menu to apply your edits.",
+        "data": {
+          "name": "Building display name",
+          "outdoor_co2_entity": "Outdoor CO₂ source",
+          "baseline_ppm": "Fixed outdoor CO₂",
+          "daily_co2_liters": "Daily CO₂ production",
+          "daily_co2_low_liters": "Low production estimate",
+          "daily_co2_high_liters": "High production estimate",
+          "averaging_days": "Averaging period",
+          "wind_speed_entity": "Wind speed source",
+          "indoor_temp_entity": "Indoor temperature source",
+          "outdoor_temp_entity": "Outdoor temperature source",
+          "design_delta_t_k": "Design temperature difference",
+          "ppm_uncertainty": "CO₂ sensor uncertainty",
+          "min_duration_hours": "Minimum decay duration",
+          "min_drop_ppm": "Minimum CO₂ drop",
+          "min_r2": "Minimum R² for automatic detection"
+        }
+      },
+      "room": {
+        "title": "Room",
+        "description": "Each room needs its own CO₂ sensor. Clear an optional sensor to stop excluding periods based on its state.",
+        "data": {
+          "name": "Room display name",
+          "co2_entity": "Indoor CO₂ sensor",
+          "volume_m3": "Room volume",
+          "occupancy_entity": "Occupancy sensor (optional)",
+          "window_entity": "Window or door sensor (optional)"
+        }
+      },
+      "edit_room": {
+        "title": "Edit a room",
+        "data": {
+          "room_id": "Room"
+        }
+      },
+      "remove_room": {
+        "title": "Remove a room",
+        "description": "The room and its sensors will be removed when you save your changes.",
+        "data": {
+          "room_id": "Room to remove"
+        }
+      }
+    },
+    "error": {
+      "empty_name": "The display name cannot be blank.",
+      "invalid_number": "Check the numeric values before saving.",
+      "invalid_range": "Increase the high estimate or reduce the low estimate.",
+      "duplicate_room": "Another room already has this name.",
+      "duplicate_sensor": "Select a CO₂ sensor that no other room uses."
+    }
+  },
+  "entity": {
+    "sensor": {
+      "decay_ach": {
+        "name": "Decay ACH"
+      },
+      "average_ach": {
+        "name": "Average ACH"
+      },
+      "weighted_mean_co2": {
+        "name": "Weighted mean CO₂"
+      },
+      "ventilation_heat_loss_coefficient": {
+        "name": "Ventilation heat loss coefficient"
+      },
+      "ventilation_heat_loss": {
+        "name": "Ventilation heat loss"
+      },
+      "room_decay_ach": {
+        "name": "{room} decay ACH"
+      },
+      "room_mean_co2": {
+        "name": "{room} mean CO₂"
+      }
+    },
+    "number": {
+      "daily_co2_production": {
+        "name": "Daily CO₂ production"
+      }
+    }
+  },
+  "services": {
+    "refresh_analysis": {
+      "name": "Refresh analysis",
+      "description": "Read Recorder data and recalculate all building and room measurements.",
+      "fields": {
+        "entry_id": {
+          "name": "Building",
+          "description": "Use the first loaded building if no entry is selected."
+        }
+      }
+    },
+    "analyze_decay": {
+      "name": "Analyze decay",
+      "description": "Fit a CO₂ decay curve to a selected period and optionally return the results.",
+      "fields": {
+        "entry_id": {
+          "name": "Building",
+          "description": "Use the first loaded building if no entry is selected."
+        },
+        "room_id": {
+          "name": "Room ID",
+          "description": "Enter a configured room ID or leave empty for the whole building."
+        },
+        "start_iso": {
+          "name": "Start",
+          "description": "ISO 8601 date and time with UTC offset."
+        },
+        "end_iso": {
+          "name": "End",
+          "description": "ISO 8601 date and time with UTC offset."
+        },
+        "baseline_ppm": {
+          "name": "Outdoor CO₂",
+          "description": "Override the outdoor baseline for this fit."
+        },
+        "refine": {
+          "name": "Refine baseline",
+          "description": "Optimize the baseline, starting concentration and air change rate together."
+        }
+      }
+    }
+  }
+}

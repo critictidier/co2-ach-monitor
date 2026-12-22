@@ -1,0 +1,13 @@
+{
+  "domain": "co2_ach_monitor",
+  "name": "CO2 ACH Monitor",
+  "codeowners": ["@critictidier"],
+  "config_flow": true,
+  "dependencies": ["recorder", "frontend", "http", "panel_custom"],
+  "documentation": "https://github.com/critictidier/co2-ach-monitor",
+  "integration_type": "service",
+  "iot_class": "calculated",
+  "issue_tracker": "https://github.com/critictidier/co2-ach-monitor/issues",
+  "requirements": [],
+  "version": "0.1.0"
+}

@@ -1,0 +1,27 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>CO2 ACH Monitor mockups</title>
+<link rel="stylesheet" href="assets/tokens.css"><link rel="stylesheet" href="assets/components.css">
+<style>
+body { display: flex; flex-direction: column; height: 100vh; background: var(--secondary-background-color); }
+header.bar { padding: 12px 16px; flex-wrap: wrap; background: var(--card-background-color); border-bottom: 1px solid var(--divider-color); }
+.stage { flex: 1; min-height: 0; overflow: auto; padding: 16px; }
+iframe { border: 1px solid var(--divider-color); border-radius: 12px; background: var(--card-background-color); height: 100%; display: block; margin: 0 auto; }
+</style>
+</head>
+<body>
+<header class="bar">
+  <div class="seg" data-k="page" role="group" aria-label="Screen"><button value="panel.html?mode=decay">Decay</button><button value="panel.html?mode=average">Average</button><button value="panel.html?mode=occupants">Occupants &amp; Heat Loss</button><button value="card.html?x=1">Dashboard card</button></div>
+  <div class="seg" data-k="w" role="group" aria-label="Width"><button value="100%">Desktop</button><button value="390px">Mobile</button></div>
+  <div class="seg" data-k="theme" role="group" aria-label="Theme"><button value="light">Light</button><button value="dark">Dark</button></div>
+</header>
+<div class="stage"><iframe title="Mockup"></iframe></div>
+<script>
+const st = { page: 'panel.html?mode=decay', w: '100%', theme: 'light' }, f = document.querySelector('iframe');
+function go(load) { document.querySelectorAll('.seg').forEach(s => s.querySelectorAll('button').forEach(b => b.setAttribute('aria-pressed', st[s.dataset.k] === b.value))); document.documentElement.dataset.theme = st.theme; f.style.width = st.w; if (load) f.src = st.page + '&theme=' + st.theme; }
+document.querySelectorAll('.seg button').forEach(b => b.onclick = () => { const k = b.closest('.seg').dataset.k; st[k] = b.value; go(k !== 'w'); }); go(true);
+</script>
+</body>
+</html>

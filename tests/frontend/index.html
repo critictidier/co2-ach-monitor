@@ -1,0 +1,88 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>CO2 ACH Monitor frontend harness</title>
+<style>
+  /* Home Assistant's default theme values. In production the frontend supplies them. */
+  html {
+    --primary-background-color: #fafafa; --card-background-color: #fff; --ha-card-background: var(--card-background-color);
+    --primary-text-color: #212121; --secondary-text-color: #727272; --text-primary-color: #fff; --disabled-text-color: #bdbdbd;
+    --primary-color: #03a9f4; --divider-color: #e0e0e0; --state-icon-color: #44739e;
+    --success-color: #43a047; --warning-color: #ffa600; --error-color: #db4437;
+    --ha-card-border-radius: 12px; --ha-font-family-body: Roboto, Noto, sans-serif;
+  }
+  html.dark {
+    --primary-background-color: #111; --card-background-color: #1c1c1c; --primary-text-color: #e1e1e1;
+    --secondary-text-color: #9b9b9b; --disabled-text-color: #6f6f6f; --divider-color: rgba(225, 225, 225, .12);
+  }
+  body { margin: 0; background: var(--primary-background-color); }
+  .cards { display: grid; gap: 16px; padding: 16px; max-width: 420px; }
+  .editor { background: var(--card-background-color); padding: 16px; }
+</style>
+<body>
+<script type="module">
+  const query = new URLSearchParams(location.search);
+  const scenario = query.get("scenario") || "house";
+  const session = query.get("session") || String(Math.random());
+  // The simulated history ends here. The frontend reads the clock only through Date.now().
+  const now = Date.UTC(2026, 0, 31, 20);
+  Date.now = () => now;
+
+  customElements.define("ha-card", class extends HTMLElement {
+    connectedCallback() {
+      Object.assign(this.style, {
+        display: "flex", background: "var(--ha-card-background)", borderRadius: "var(--ha-card-border-radius)",
+        border: "1px solid var(--divider-color)",
+      });
+    }
+  });
+
+  const harness = (window.harness = { calls: [], fail: null, delay: Number(query.get("delay") || 0), events: [] });
+  const callWS = async (message) => {
+    const call = { message: structuredClone(message) };
+    harness.calls.push(call);
+    if (harness.delay) await new Promise((done) => setTimeout(done, harness.delay));
+    if (harness.fail && (!harness.failOnly || message.type.endsWith(harness.failOnly))) throw harness.fail;
+    const response = await fetch(`/ws?scenario=${scenario}&session=${session}`, { method: "POST", body: JSON.stringify(message) });
+    const reply = await response.json();
+    call.error = reply.error;
+    if (reply.error) throw reply.error;
+    return reply.result;
+  };
+  harness.hass = (changes = {}) => ({
+    callWS, connected: true, language: "en", user: { is_admin: scenario !== "non-admin" }, config: { time_zone: "Europe/London" },
+    locale: harness.locale ??= { language: "en", number_format: "language", time_format: "24", time_zone: "local" },
+    themes: { darkMode: document.documentElement.classList.contains("dark") }, ...changes,
+  });
+  harness.theme = (dark) => {
+    document.documentElement.classList.toggle("dark", dark);
+    for (const el of harness.elements) el.hass = harness.hass();
+  };
+  for (const name of ["hass-toggle-menu", "location-changed", "config-changed"])
+    window.addEventListener(name, (event) => harness.events.push({ name, detail: event.detail, path: location.pathname }));
+
+  const element = query.get("element") || "panel";
+  document.documentElement.classList.toggle("dark", query.has("dark"));
+  await Promise.all(["co2-ach-panel", "co2-ach-card"].map((name) => import(`/co2_ach_monitor_static/${name}.js`)));
+  if (element === "panel") {
+    const panel = document.createElement("co2-ach-panel");
+    Object.assign(panel, { hass: harness.hass(), narrow: innerWidth < 870, route: { prefix: "/co2-ach-monitor", path: "" }, panel: { config: {} } });
+    harness.elements = [panel];
+    document.body.append(panel);
+  } else {
+    const Card = customElements.get("co2-ach-card");
+    const configs = JSON.parse(query.get("configs") || "[{}]");
+    const host = document.body.appendChild(Object.assign(document.createElement("div"), { className: element === "editor" ? "editor" : "cards" }));
+    harness.elements = configs.map((config) => {
+      const el = element === "editor" ? Card.getConfigElement() : document.createElement("co2-ach-card");
+      el.setConfig({ type: "custom:co2-ach-card", ...config });
+      el.hass = harness.hass();
+      host.append(el);
+      return el;
+    });
+  }
+  harness.ready = true;
+</script>
+</body>
+</html>
