@@ -4,6 +4,55 @@
 
 A native Home Assistant custom integration that measures **Air Changes per Hour (ACH)** and **ventilation heat loss** from your existing CO₂ sensors — implementing 100% of the [OpenEnergyMonitor CO₂ air-change-rate methodology](https://docs.openenergymonitor.org/heatpumps/measuring_ach_with_co2.html) directly on top of Home Assistant Recorder with no external services required.
 
+## Screenshots
+
+All views adapt automatically to Home Assistant's default light and dark themes (and custom HA themes via standard CSS custom properties).
+
+### Decay Analysis (Sidebar Panel)
+Interactive multi-sensor CO₂ decay chart with drag-selectable windows, detected decay chips, wind speed lane, and one-click joint `(ACH, C_base)` curve refinement:
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/mockups/screenshots/1-decay-desktop-dark.png">
+  <source media="(prefers-color-scheme: light)" srcset="docs/mockups/screenshots/1-decay-desktop-light.png">
+  <img alt="CO2 ACH Monitor — Decay Analysis sidebar panel" src="docs/mockups/screenshots/1-decay-desktop-light.png">
+</picture>
+
+### Average Method & Wind Correlation (Michael de Podesta)
+Volume-weighted building CO₂ average with daily-production and sensor-offset sensitivity bars, plus calm-vs-windy ACH correlation:
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/mockups/screenshots/2-average-desktop-dark.png">
+  <source media="(prefers-color-scheme: light)" srcset="docs/mockups/screenshots/2-average-desktop-light.png">
+  <img alt="CO2 ACH Monitor — Average Mode and Wind Correlation" src="docs/mockups/screenshots/2-average-desktop-light.png">
+</picture>
+
+### Occupants Schedule & Ventilation Heat Loss
+Built-in Persily & de Jonge (2017) occupant activity schedule calculator with live `L/day` profile and ventilation heat-loss comparison (`0.336 × ACH × V × ΔT`):
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/mockups/screenshots/3-occupants-desktop-dark.png">
+  <source media="(prefers-color-scheme: light)" srcset="docs/mockups/screenshots/3-occupants-desktop-light.png">
+  <img alt="CO2 ACH Monitor — Occupant Schedule and Ventilation Heat Loss" src="docs/mockups/screenshots/3-occupants-desktop-light.png">
+</picture>
+
+### Lovelace Dashboard Cards (`custom:co2-ach-card`)
+Compact and expanded dashboard cards sitting natively alongside standard Home Assistant tile cards:
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/mockups/screenshots/4-card-desktop-dark.png">
+  <source media="(prefers-color-scheme: light)" srcset="docs/mockups/screenshots/4-card-desktop-light.png">
+  <img alt="CO2 ACH Monitor — Compact and Expanded Lovelace Dashboard Cards" src="docs/mockups/screenshots/4-card-desktop-light.png">
+</picture>
+
+<details>
+<summary>Mobile layout previews</summary>
+
+| Decay | Average | Occupants & Heat Loss | Dashboard Card |
+| :---: | :---: | :---: | :---: |
+| <picture><source media="(prefers-color-scheme: dark)" srcset="docs/mockups/screenshots/1-decay-mobile-dark.png"><img alt="Decay mobile view" src="docs/mockups/screenshots/1-decay-mobile-light.png" width="220"></picture> | <picture><source media="(prefers-color-scheme: dark)" srcset="docs/mockups/screenshots/2-average-mobile-dark.png"><img alt="Average mobile view" src="docs/mockups/screenshots/2-average-mobile-light.png" width="220"></picture> | <picture><source media="(prefers-color-scheme: dark)" srcset="docs/mockups/screenshots/3-occupants-mobile-dark.png"><img alt="Occupants mobile view" src="docs/mockups/screenshots/3-occupants-mobile-light.png" width="220"></picture> | <picture><source media="(prefers-color-scheme: dark)" srcset="docs/mockups/screenshots/4-card-mobile-dark.png"><img alt="Card mobile view" src="docs/mockups/screenshots/4-card-mobile-light.png" width="220"></picture> |
+
+</details>
+
 ## Features
 
 - **Exponential CO₂ Decay Method (Automatic + Interactive):**
