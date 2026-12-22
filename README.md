@@ -59,13 +59,13 @@ Researchers at the [Technical University of Denmark (DTU)](https://www.dtu.dk/en
 
 You need Home Assistant 2025.12 or newer and at least one indoor CO₂ sensor that reports in ppm.
 
-### HACS
+### Home Assistant Marketplace (2026.11+) or HACS
 
-1. Open **HACS**, then choose **Custom repositories** from the ⋮ menu.
-2. Add `https://github.com/critictidier/co2-ach-monitor` with the type **Integration**.
-3. Open **CO2 ACH Monitor**, choose **Download** and restart Home Assistant.
+1. Open **Settings → Marketplace** (Home Assistant 2026.11+) or **HACS** (earlier versions).
+2. Search for **CO2 ACH Monitor** in the default catalog. If it is not listed yet, choose **Custom repositories** from the ⋮ menu and add `https://github.com/critictidier/co2-ach-monitor` with the type **Integration**.
+3. Open **CO2 ACH Monitor**, choose **Download** (or **Install**), and restart Home Assistant if prompted.
 
-HACS announces new releases under **Settings → System → Updates**.
+New releases appear automatically under **Settings → System → Updates**.
 
 ### Manual
 
