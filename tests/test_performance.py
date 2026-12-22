@@ -153,7 +153,13 @@ def app(monkeypatch):
         spec.loader.exec_module(module)
         return module
 
+    class _FrozenDateTime(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return NOW if tz is UTC else datetime.now(tz)
+
     module, api = load("coordinator"), load("websocket_api")
+    module.datetime = _FrozenDateTime
     module.monotonic = Mock(return_value=1000)
     units = {WIND: "km/h", INDOOR: "°F"}
     hass = SimpleNamespace(
@@ -524,13 +530,12 @@ def test_snapshots_are_shared_bounded_and_expire(app):
 
 
 def test_uncommitted_seconds_are_not_treated_as_covered(app):
-    now = datetime.now(UTC)
-    app.db.rows[CO2] = decay_rows(now - 3 * HOUR, 180)
+    app.db.rows[CO2] = decay_rows(NOW - 3 * HOUR, 180)
     app.refresh()
     queries = app.db.queries
-    app.request("fit_decay", now - 2 * HOUR, now - MINUTE)
+    app.request("fit_decay", NOW - 2 * HOUR, NOW - MINUTE)
     assert app.db.queries == queries
-    app.request("fit_decay", now - 2 * HOUR, datetime.now(UTC))
+    app.request("fit_decay", NOW - 2 * HOUR, NOW)
     assert app.db.queries > queries
 
 
