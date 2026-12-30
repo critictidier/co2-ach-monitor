@@ -165,7 +165,7 @@ def test_automatic_drop_noise_and_gap_filters():
         trace(3, amplitude=50),
         trace(3, rate=0.03, amplitude=3000),
         [(i / 12, 900 if i < 31 else 600) for i in range(37)],
-        [(t, v) for t, v in trace(3) if t < 1.1 or t > 1.9],
+        [(t, v) for t, v in trace(3) if t < 0.6 or t > 2.4],
     ]:
         assert not detect_decay_windows(points)["windows"]
     points = trace(3)
@@ -179,3 +179,117 @@ def test_automatic_drop_noise_and_gap_filters():
 def test_time_mean_excludes_unavailable_periods():
     assert time_mean([(0, 100), (1, None), (3, 200)], 0, 5) == pytest.approx(500 / 3)
     assert time_mean([], 0, 5) is None
+
+
+def test_high_frequency_noise_reliability():
+    from random import Random
+
+    rng = Random(126)
+    for frequency, trials in ((60, 100), (720, 12)):
+        found = 0
+        for _ in range(trials):
+            points = [
+                (i / frequency, 420 + 300 * exp(-0.35 * i / frequency) + rng.gauss(0, 5))
+                for i in range(frequency * 4 + 1)
+            ]
+            windows = detect_decay_windows(points)["windows"]
+            found += any(w["duration_hours"] > 3.5 and abs(w["ach"] - 0.35) < 0.05 for w in windows)
+        assert found / trials > 0.95
+
+
+def test_trim_bounce_and_fit_unsmoothed_readings():
+    points = [(i / 60, 450 + 510 * exp(-0.4 * i / 60)) for i in range(241)]
+    points[121] = (121 / 60, points[120][1] + 12)
+    bounce = [(4 + i / 60, points[-1][1] + i) for i in range(1, 10)]
+    (window,) = detect_decay_windows(points + bounce)["windows"]
+    assert window["end"] == 4 and window["end_ppm"] == points[-1][1]
+    direct = fit_exponential_decay(points, refine=True, include_curve=False)
+    assert "fitted_curve" not in direct
+    for key in (
+        "ach",
+        "r_squared",
+        "fitted_start_ppm",
+        "fixed_outdoor_ach",
+        "baseline_unstable",
+        "baseline_drift_ppm",
+        "baseline_hit_bound",
+    ):
+        assert direct[key] == window[key]
+    rise = [(4 + i / 60, points[-1][1] + 4 * i) for i in range(1, 40)]
+    assert detect_decay_windows(points + rise)["windows"][0]["end"] == 4
+
+
+def test_gap_floor_and_explicit_limit():
+    points = [(t, v) for t, v in trace(3) if t < 1.1 or t > 1.9]
+    assert detect_decay_windows(points)["windows"]
+    assert not detect_decay_windows(points, max_gap_hours=0.5)["windows"]
+
+
+def test_short_outage_guards_and_gate_events():
+    from custom_components.co2_ach_monitor.math_engine import bridge_outages
+
+    valid = [(0, 800), (165 / 3600, None), (180 / 3600, 795)]
+    assert list(bridge_outages(valid)) == [valid[0], valid[2]]
+    for invalid in (
+        [valid[0], (164 / 3600, None), valid[2]],
+        [valid[0], valid[1], (180 / 3600, 794)],
+        [valid[0], (170 / 3600, None), (181 / 3600, 800)],
+        [valid[0], valid[1], (166 / 3600, None), valid[2]],
+        valid[:2],
+        valid[1:],
+    ):
+        assert list(bridge_outages(invalid)) == invalid
+    points = [(i / 60, 450 + 510 * exp(-0.4 * i / 60)) for i in range(181)]
+    points.insert(90, (1.5 - 15 / 3600, None))
+    assert len(detect_decay_windows(points)["windows"]) == 1
+    for gate in ("occupancy", "window"):
+        result = detect_decay_windows(points, **{gate: [(0, "off"), (1.497, "on"), (1.499, "off")]})
+        assert not result["windows"]
+
+
+@pytest.mark.parametrize(
+    ("base", "unstable", "bound"), [(420, False, False), (510, True, False), (350, True, True)]
+)
+def test_baseline_diagnostics(base, unstable, bound):
+    points = trace(baseline=base)
+    result = fit_exponential_decay(points, refine=True)
+    assert result["fixed_outdoor_ach"] == fit_exponential_decay(points)["ach"]
+    assert result["baseline_drift_ppm"] == base - 420
+    assert result["baseline_hit_bound"] is bound
+    assert result["baseline_unstable"] is unstable
+
+
+def test_baseline_identifiability_and_below_floor():
+    ambiguous = trace(1, rate=0.6, baseline=490, amplitude=120)
+    fit = fit_exponential_decay(ambiguous, refine=True)
+    assert abs(fit["baseline_drift_ppm"]) < 80 and not fit["baseline_hit_bound"]
+    assert abs(fit["ach"] - fit["fixed_outdoor_ach"]) > 0.4 * fit["ach"]
+    assert fit["baseline_unstable"]
+    points = trace(5, rate=0.6, baseline=330, amplitude=300)
+    (window,) = detect_decay_windows(points, baseline_ppm=750)["windows"]
+    assert window["fitted_baseline_ppm"] == points[-1][1] - 1 < 350
+    assert window["baseline_hit_bound"] and window["baseline_unstable"]
+    assert window["fixed_outdoor_ach"] is None
+
+
+@pytest.mark.parametrize(
+    ("points", "reason"),
+    [
+        (trace(1), "too_short"),
+        (trace(4, amplitude=50), "small_drop"),
+        (trace(3, rate=0.03, amplitude=3000), "rate_out_of_range"),
+        ([(0, 900), (1, 899), (2, 898), (3, 500)], "poor_fit"),
+    ],
+)
+def test_rejected_diagnostics(points, reason):
+    result = detect_decay_windows(points, include_diagnostics=True)
+    assert not result["windows"]
+    (candidate,) = result["rejected_candidates"]
+    assert candidate["reason"] == reason and candidate["ended_by"] == "end"
+    assert (candidate["ach"] is None) == (reason in ("too_short", "small_drop"))
+
+
+def test_many_rejections_are_bounded():
+    points = [(i / 600, 900 - i % 6 * 15) for i in range(14400)]
+    result = detect_decay_windows(points, include_diagnostics=True)
+    assert len(result["rejected_candidates"]) <= 3

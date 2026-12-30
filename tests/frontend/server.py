@@ -175,7 +175,14 @@ class Coordinator:
         return func(*args)
 
     async def async_analyze(
-        self, start=None, end=None, fit=None, subperiods=None, force_refresh=False
+        self,
+        start=None,
+        end=None,
+        fit=None,
+        subperiods=None,
+        force_refresh=False,
+        days=None,
+        include_decay=True,
     ):
         end = end or NOW
         start = start or end - timedelta(days=self.config["averaging_days"])
@@ -183,19 +190,29 @@ class Coordinator:
             raise ValueError("Start must be before end")
         # The clock is fixed, so pages repeat the same requests. Analyse each one once.
         key = json.dumps(
-            [self.scenario, self.config, str(start), str(end), fit, subperiods], sort_keys=True
+            [
+                self.scenario,
+                self.config,
+                str(start),
+                str(end),
+                fit,
+                subperiods,
+                days,
+                include_decay,
+            ],
+            sort_keys=True,
         )
         with LOCK:
             if key not in ANALYSES:
                 try:
-                    ANALYSES[key] = self._analyze(start, end, fit, subperiods)
+                    ANALYSES[key] = self._analyze(start, end, fit, subperiods, days, include_decay)
                 except ValueError as err:
                     ANALYSES[key] = err
         if isinstance(ANALYSES[key], ValueError):
             raise ANALYSES[key]
         return deepcopy(ANALYSES[key])
 
-    def _analyze(self, start, end, fit, subperiods):
+    def _analyze(self, start, end, fit, subperiods, days, include_decay):
         shift = (start - (NOW - timedelta(days=HISTORY_DAYS))).total_seconds() / 3600
         length = (end - start).total_seconds() / 3600
         events = {}
@@ -206,7 +223,9 @@ class Coordinator:
             events[key] = before + [(t - shift, v) for t, v in points[first:last]]
         first_hour = start.replace(minute=0, second=0, microsecond=0).timestamp() * 1000
         model = [p for p in self.model if first_hour <= p[0] <= end.timestamp() * 1000]
-        result = analyze(self.config, events, start, end, fit, subperiods, model)
+        result = analyze(
+            self.config, events, start, end, fit, subperiods, model, days, include_decay
+        )
         if fit is None:
             result["entry_id"] = self.entry.entry_id
         return result
@@ -319,7 +338,7 @@ class Handler(SimpleHTTPRequestHandler):
         prefix = const.STATIC_PATH + "/"
         if path == "/index.html":
             return str(Path(__file__).with_name("index.html"))
-        name = path.removeprefix(prefix)
+        name = path.removeprefix(prefix).removeprefix(VERSION + "/")
         if path.startswith(prefix) and name.endswith(".js") and Path(name).name == name:
             return str(api_path / name)
         return str(api_path / "not-found")
@@ -356,6 +375,7 @@ class Server(ThreadingHTTPServer):
 
 
 api_path = ROOT / "custom_components" / const.DOMAIN / "frontend"
+VERSION = json.loads((api_path.parent / "manifest.json").read_text())["version"]
 
 if __name__ == "__main__":
     Handler.extensions_map[".js"] = "text/javascript"

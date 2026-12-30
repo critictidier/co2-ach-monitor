@@ -1,9 +1,14 @@
 """Recorder-backed air change, concentration and heat loss sensors."""
 
-from homeassistant.components.sensor import SensorDeviceClass, SensorEntity, SensorStateClass
+from datetime import UTC, datetime
+from math import isfinite
+
+from homeassistant.components.sensor import RestoreSensor, SensorDeviceClass, SensorStateClass
 
 from .entity import MonitorEntity
 from .open_meteo import latest_value
+
+PARALLEL_UPDATES = 0
 
 # Unit, display precision, device class, path within the relevant summary.
 BUILDING = {
@@ -37,28 +42,61 @@ async def async_setup_entry(hass, entry, async_add_entities):
     async_add_entities(entities)
 
 
-class OutdoorCO2Sensor(MonitorEntity, SensorEntity):
+class RestoringSensor(MonitorEntity, RestoreSensor):
+    """Use the last native value only until a successful coordinator refresh."""
+
+    _restored_value = None
+    _restored_end = None
+    _restored_reason = None
+
+    @property
+    def available(self):
+        if self.coordinator.data is None and self._restored_value is not None:
+            return True
+        return super().available
+
+    async def async_added_to_hass(self):
+        await super().async_added_to_hass()
+        if self.coordinator.data is not None:
+            return
+        stored = await self.async_get_last_sensor_data()
+        if (
+            stored
+            and isinstance(stored.native_value, (int, float))
+            and not isinstance(stored.native_value, bool)
+            and isfinite(stored.native_value)
+        ):
+            self._restored_value = stored.native_value
+        if self._attr_translation_key in ("decay_ach", "room_decay_ach"):
+            state = await self.async_get_last_state()
+            if state:
+                self._restored_end = state.attributes.get("last_decay_end")
+                self._restored_reason = state.attributes.get("last_skip_reason")
+
+
+class OutdoorCO2Sensor(RestoringSensor):
     """Expose the latest model reading independently of the interval baseline."""
 
     _attr_device_class = SensorDeviceClass.CO2
     _attr_state_class = SensorStateClass.MEASUREMENT
     _attr_native_unit_of_measurement = "ppm"
     _attr_suggested_display_precision = 0
+    _attr_attribution = "Air quality data by Open-Meteo.com (Copernicus CAMS)"
 
     @property
     def native_value(self):
-        return latest_value(self.coordinator.data["outdoor_co2"])
+        data = self.coordinator.data
+        return self._restored_value if data is None else latest_value(data["outdoor_co2"])
 
     @property
     def extra_state_attributes(self):
         return {
             "source": "open_meteo",
             "model": "Copernicus CAMS via Open-Meteo",
-            "attribution": "Air quality data by Open-Meteo.com (Copernicus CAMS)",
         }
 
 
-class MonitorSensor(MonitorEntity, SensorEntity):
+class MonitorSensor(RestoringSensor):
     """Provide a scalar measurement and bounded diagnostic attributes."""
 
     _attr_state_class = SensorStateClass.MEASUREMENT
@@ -75,13 +113,15 @@ class MonitorSensor(MonitorEntity, SensorEntity):
     @property
     def summary(self):
         data = self.coordinator.data
-        if self.room:
-            return next(room for room in data["rooms"] if room["id"] == self.room["id"])
+        if self.room and data is not None:
+            return next((room for room in data["rooms"] if room["id"] == self.room["id"]), None)
         return data
 
     @property
     def native_value(self):
         value = self.summary
+        if value is None:
+            return self._restored_value if self.coordinator.data is None else None
         for part in self.path:
             value = value[part]
         return value
@@ -89,6 +129,13 @@ class MonitorSensor(MonitorEntity, SensorEntity):
     @property
     def extra_state_attributes(self):
         data = self.coordinator.data
+        if data is None:
+            if self.path[0] == "decay_ach":
+                return {
+                    "last_decay_end": self._restored_end,
+                    "last_skip_reason": self._restored_reason,
+                }
+            return {}
         attributes = {
             key: data[key]
             for key in (
@@ -107,9 +154,16 @@ class MonitorSensor(MonitorEntity, SensorEntity):
         else:
             attributes["total_volume_m3"] = data["total_volume_m3"]
         if self.path[0] == "decay_ach":
-            windows = self.summary["windows"]
+            summary = self.summary or {}
+            windows = summary.get("windows", [])
+            latest = {k: v for k, v in windows[-1].items() if k != "room_fits"} if windows else None
             attributes.update(
-                window_count=len(windows), latest_window=windows[-1] if windows else None
+                window_count=len(windows),
+                latest_window=latest,
+                last_decay_end=datetime.fromtimestamp(latest["end_ms"] / 1000, UTC).isoformat()
+                if latest
+                else None,
+                last_skip_reason=summary.get("last_skip_reason"),
             )
         elif self.path[0] == "average":
             attributes.update(data["average"])

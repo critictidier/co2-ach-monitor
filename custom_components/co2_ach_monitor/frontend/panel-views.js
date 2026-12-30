@@ -1,17 +1,23 @@
 /* Markup for the three panel screens. Views read panel state and never change it. */
 
+import { chartMargins, dayStep } from "./chart.js";
 import { icon } from "./icons.js";
 import {
   HOUR,
   PRESETS,
   averageAch,
+  baselineDoubt,
   esc,
   hasData,
   heatLoss,
+  isFall,
   isNum,
   lastValue,
   measuredDelta,
+  median,
   quality,
+  reasonName,
+  skipText,
   timeMean,
 } from "./helpers.js";
 
@@ -165,7 +171,7 @@ function decay(p) {
   const q = isNum(sum.r2) ? quality(sum.r2) : null;
   const cls = p.fitting ? "stale" : "";
   const none = "–";
-  const status = !data ? "Loading…" : p.fitting ? "Fitting…" : "No decay in this window";
+  const status = !data ? "Loading…" : p.fitting ? "Fitting…" : emptyStatus(p);
   const deltaT = data && measuredDelta(config, data);
   const design = config.design_delta_t_k;
   const watts = (k) => fmt.num(heatLoss(sum.ach, data.total_volume_m3, k));
@@ -179,7 +185,11 @@ function decay(p) {
       p.mobile ? "Air change rate" : "Decay air change rate",
       "air-filter",
       sum.count ? `${fmt.num(sum.ach, 2)}<small>ACH</small>` : none,
-      sum.count ? `Median of ${sum.count} room${sum.count === 1 ? "" : "s"}, ${esc(fmt.day(p.selection[1]))}` : status,
+      sum.count
+        ? p.inspecting
+          ? "Skipped fall, not counted"
+          : `Median of ${sum.count} room${sum.count === 1 ? "" : "s"}, ${esc(fmt.day(p.selection[1]))}`
+        : status,
       cls
     ),
     kpi(
@@ -205,7 +215,227 @@ function decay(p) {
       "Air-change heat loss only — excludes fabric loss through walls, roof, windows, and floor"
     ),
   ];
-  return `<div class="kpis">${tiles.join("")}</div>${chartCard(p, data ? windowControls(p) + chips(p) : "")}<section class="card" data-key="decay-rooms"><div class="card-h"><h2>Decay by room</h2></div>${decayRooms(p)}</section>`;
+  return `<div class="kpis">${tiles.join("")}</div>${chartCard(p, data ? decayFoot(p) : "")}<section class="card" data-key="decay-rooms"><div class="card-h"><h2>Decay by room</h2></div>${decayRooms(p)}</section>`;
+}
+
+/** Without a fit the first tile still says where the last rate can be found. */
+function emptyStatus(p) {
+  const last = p.selection ? null : p.skipped()?.last;
+  if (p.detected) return "No single room had a clean fit";
+  if (p.decay.kind !== "24h" && !p.selection && p.activeDay()) return `No decay on ${esc(p.fmt.day(p.activeDay().start_ms))}`;
+  return last && isNum(last.room_median_ach)
+    ? `Last: ${p.fmt.num(last.room_median_ach, 2)} ACH, ${esc(p.fmt.day(last.end_ms))}`
+    : "No decay in this window";
+}
+
+function decayFoot(p) {
+  return p.decay.kind === "24h"
+    ? skipNotice(p) + windowControls(p) + doubtHint(p) + weekStrip(p)
+    : dayStrip(p) + dayDetail(p) + doubtHint(p) + monthTally(p) + windowControls(p);
+}
+
+/* ---------- Day marks: filled for a decay, hollow for none, a dash without readings ---------- */
+
+const mark = (status) => `<i class="g ${status}"></i>`;
+const markKey = `<span class="key"><span>${mark("detected")}Decay</span><span>${mark("no_decay")}No decay</span><span>${mark("no_readings")}No readings</span></span>`;
+
+/** A fall counts on the day it ends, so an earlier day must not claim that CO₂ hardly fell. */
+const endsLater = (p, row) =>
+  row.reason === "small_drop" && !isFall(row.candidate, p.config)
+    ? p.decay.data.windows.find((w) => w.start_ms < row.end_ms && w.end_ms > row.end_ms)
+    : null;
+
+const rowName = (p, row) => (endsLater(p, row) ? "Ended later" : reasonName(row.reason));
+const rowReason = (p, row) => {
+  const later = endsLater(p, row);
+  return later
+    ? `The fall that began on this day ended on ${p.fmt.date(later.end_ms)} and counts there.`
+    : skipText(row.reason, row.candidate, p.config, p.fmt, row.coverage_pct);
+};
+const running = (p, row) => row.end_ms < p.fmt.dayStart(row.start_ms, 1);
+
+function rowTitle(p, row, window = row.window) {
+  if (window) return isNum(window.room_median_ach) ? `${p.fmt.num(window.room_median_ach, 2)} ACH` : "Decay without a clean room fit";
+  return row.status === "no_readings" ? "No readings" : `No decay, ${rowName(p, row).toLowerCase()}`;
+}
+
+function windowText(p, w) {
+  const { fmt } = p;
+  const wind = isNum(w.avg_wind_speed) ? ` Wind ${fmt.num(w.avg_wind_speed, 1)}\u00a0m/s.` : "";
+  return `${fmt.span(w.start_ms, w.end_ms)}, ${fmt.num(w.duration_hours, 1)} h. CO₂ fell ${fmt.num(w.drop_ppm)} ppm.${wind}`;
+}
+
+const rowText = (p, row) => (row.window ? windowText(p, row.window) : rowReason(p, row));
+
+/** One selectable day. `form` is full (weekday, date and reason), short (weekday) or date. */
+function dayCell(p, row, form, active) {
+  const { fmt } = p;
+  const label = `${fmt.date(row.start_ms)}${running(p, row) ? ", so far" : ""}: ${rowTitle(p, row)}. ${rowText(p, row)}`;
+  const attrs = `data-act="day" data-id="${row.start_ms}" data-key="day-${row.start_ms}" aria-pressed="${row === active}" aria-label="${esc(label)}" title="${esc(label)}"`;
+  if (form === "bar") return `<button class="cell ${row.status}" ${attrs}><i></i></button>`;
+  const full = form === "full";
+  const { day } = fmt.parts(row.start_ms);
+  const when = full ? `${fmt.weekday(row.start_ms)} ${day}` : form === "short" ? fmt.weekday(row.start_ms) : day === 1 ? fmt.day(row.start_ms) : day;
+  const rate = `${full ? mark("detected") : ""}${fmt.num(row.room_median_ach, 2)}`;
+  const body = row.window
+    ? `<span class="val">${rate}</span>`
+    : `<span class="why">${mark(row.status)}${full ? rowName(p, row) : ""}</span>`;
+  return `<button class="day ${row.status}" ${attrs}><small>${esc(when)}</small>${body}</button>`;
+}
+
+const stripHead = (text) => `<div class="lane-h"><span class="sec">${text}</span>${markKey}</div>`;
+const hiddenNote = (p) => (p.hiddenRooms.size ? ", all rooms" : "");
+
+/** The seven days around the one on screen, below the 24-hour chart. */
+function weekStrip(p) {
+  const rows = p.dayRows;
+  if (rows.length < 2) return "";
+  const active = p.activeDay();
+  const shown = rows.indexOf(active ?? p.rowAt(p.decay.view[1]));
+  const end = Math.min(rows.length, Math.max(7, (shown < 0 ? rows.length : shown) + 4));
+  const week = rows.slice(Math.max(0, end - 7), end);
+  const recent = end === rows.length && p.atNow(p.decay.ctx[1]);
+  const title = recent ? `Last ${week.length} days` : esc(p.fmt.days(week[0].start_ms, week.at(-1).end_ms));
+  return `<div class="foot strip" data-key="week">${stripHead(`${title}, ACH by day${hiddenNote(p)}`)}<div class="week" role="group" aria-label="Decay by day">${week
+    .map((row) => dayCell(p, row, p.mobile ? "short" : "full", active))
+    .join("")}</div></div>`;
+}
+
+/** Column widths follow each day's length, so cells stay under the chart when clocks change. */
+const columns = (p, rows) =>
+  rows.map((row) => `minmax(0,${(p.fmt.dayStart(row.start_ms, 1) - row.start_ms) / HOUR}fr)`).join(" ");
+const plotInset = (wind) => {
+  const { l, r } = chartMargins(wind);
+  return `margin-left:${l + 8}px;margin-right:${r + 8}px`;
+};
+const windShown = (p, points) => p.showWind && p.config.wind_speed_entity && points.length;
+
+/** Date labels every few days, centred under their cells. */
+function dateRow(p, rows, grid) {
+  const every = dayStep(rows.length);
+  return `<div class="dates" style="grid-template-columns:${grid}">${rows
+    .map((row, i) => `<span>${i % every ? "" : esc(p.fmt.day(row.start_ms))}</span>`)
+    .join("")}</div>`;
+}
+
+function dayStrip(p) {
+  const rows = p.dayRows;
+  if (!rows.length) return "";
+  const active = p.activeDay();
+  const cells = (form) => rows.map((row) => dayCell(p, row, form, active)).join("");
+  const group = 'role="group" aria-label="Decay by day"';
+  if (p.alignedDays()) {
+    const grid = columns(p, rows);
+    const inset = plotInset(windShown(p, p.decay.data.wind_speed));
+    if (rows.length <= 10)
+      return `<div class="week aligned" data-key="days" ${group} style="${inset};grid-template-columns:${grid}">${cells("full")}</div>`;
+    return `<div class="aligned" data-key="bars" style="${inset}"><div class="bars" ${group} style="grid-template-columns:${grid}">${cells("bar")}</div>${dateRow(p, rows, grid)}${markKey}</div>`;
+  }
+  const head = stripHead(`ACH by day${hiddenNote(p)}`);
+  if (rows.length <= 7)
+    return `<div class="strip" data-key="days">${head}<div class="week" ${group}>${cells(p.mobile ? "short" : "full")}</div></div>`;
+  return `<div class="strip" data-key="calendar">${head}<div class="cal ${rows.length > 45 ? "long" : ""}" ${group}>${cells("date")}</div></div>`;
+}
+
+const inspectButton = (p, fall) =>
+  isFall(fall, p.config) ? `<button class="btn text sm" data-act="inspect" data-id="${fall.start_ms}">Inspect</button>` : "";
+
+const inspectText = (p) =>
+  `${skipText(p.inspecting.reason, p.inspecting, p.config, p.fmt)} It is not counted in any result.`;
+
+/** Every decay of a day that had several. The strip itself opens the latest. */
+function dayWindows(p, row) {
+  const found = p.decay.data.windows.filter((w) => w.end_ms > row.start_ms && w.end_ms <= row.end_ms);
+  if (found.length < 2) return "";
+  const { fmt } = p;
+  return `<div class="more-windows">${found
+    .map(
+      (w) =>
+        `<button class="chip" data-act="window" data-id="${w.start_ms}" aria-pressed="${w === p.detected}">${esc(`${fmt.span(w.start_ms, w.end_ms)} · ${fmt.num(w.room_median_ach, 2)} ACH`)}</button>`
+    )
+    .join("")}</div>`;
+}
+
+/** Shared by every strip outside the 24-hour view, so touch never depends on hovering. */
+function dayDetail(p) {
+  const row = p.activeDay();
+  if (!row)
+    return '<div class="foot" data-key="detail"><span class="sec">Choose a day to see its decay, or why it has none.</span></div>';
+  const { fmt } = p;
+  const window = p.detected || row.window;
+  const title = p.inspecting ? "Skipped fall, not counted" : rowTitle(p, row, window);
+  const text = p.inspecting ? inspectText(p) : window ? windowText(p, window) : rowReason(p, row);
+  const action = p.inspecting
+    ? '<button class="btn text sm" data-act="done">Done</button>'
+    : row.window
+      ? ""
+      : inspectButton(p, row.candidate);
+  return `<div class="foot detail" data-key="detail"><div class="txt" aria-live="polite"><b>${esc(fmt.date(row.start_ms))}${running(p, row) ? ", so far" : ""}: ${title}</b><span class="sec">${esc(text)}</span></div>${dayWindows(p, row)}<div class="acts">${action}<button class="btn line sm" data-act="open-day">Open in 24h</button></div></div>`;
+}
+
+/** The 24-hour view says why nothing was counted instead of moving to an older decay. */
+function skipNotice(p) {
+  const { fmt } = p;
+  const skip = p.skipped();
+  if (p.inspecting)
+    return `<div class="foot detail" data-key="notice"><div class="txt" aria-live="polite"><b>Skipped fall, not counted</b><span class="sec">${esc(inspectText(p))}</span></div><div class="acts"><button class="btn line sm" data-act="done">Done</button></div></div>`;
+  if (!skip) {
+    const row = p.activeDay();
+    const several = row && dayWindows(p, row);
+    return several ? `<div class="foot" data-key="notice"><span class="sec">Several decays on ${esc(fmt.date(row.start_ms))}</span>${several}</div>` : "";
+  }
+  if (p.selection) return "";
+  const title = skip.day && !(p.atNow(p.decay.view[1]) && skip.day === p.dayRows.at(-1))
+    ? `No decay on ${esc(fmt.date(skip.day.start_ms))}`
+    : p.atNow(p.decay.view[1])
+      ? "No decay in the last 24 hours"
+      : "No decay in these 24 hours";
+  const others = skip.falls.length > 1 ? ` ${fmt.num(skip.falls.length - 1)} smaller fall${skip.falls.length > 2 ? "s were" : " was"} skipped too.` : "";
+  return `<div class="foot detail" data-key="notice" role="status">${icon("information-outline")}<div class="txt"><b>${title}</b><span class="sec">${esc((skip.best || !skip.row ? skipText(skip.reason, skip.best, p.config, fmt) : rowReason(p, skip.row)) + others)}</span></div><div class="acts">${inspectButton(p, skip.best)}${
+    skip.last ? `<button class="btn line sm" data-act="last">Show last decay, ${esc(fmt.date(skip.last.end_ms))}</button>` : ""
+  }</div></div>`;
+}
+
+/** Visible advice when the baseline, and so the rate, could reasonably have come out differently. */
+function doubtHint(p) {
+  if (p.fitting || !p.selection) return "";
+  const rooms = p.visibleRooms.filter((room) => p.fits[room.id]?.ok);
+  const doubtful = rooms.filter((room) => p.fits[room.id].baseline_unstable);
+  const lead = doubtful.find((room) => room.id === p.focusedRoom) || doubtful[0];
+  const whole = !lead && p.detected?.baseline_unstable;
+  if (!lead && !whole) return "";
+  const title = whole
+    ? "Uncertain baseline for the building average"
+    : rooms.length === 1
+      ? "Uncertain baseline"
+      : `Uncertain baseline in ${doubtful.length} of ${rooms.length} rooms`;
+  const text = baselineDoubt(whole ? p.detected : p.fits[lead.id], p.fmt);
+  return `<div class="foot detail doubt" data-key="doubt" role="note">${icon("alert-circle-outline")}<div class="txt"><b>${title}</b><span class="sec">${esc(rooms.length > 1 && lead ? `${p.config.rooms.find((room) => room.id === lead.id)?.name ?? lead.name}: ${text}` : text)}</span></div></div>`;
+}
+
+/** How often a decay was found, and what stopped the other days. */
+function monthTally(p) {
+  const { fmt, dayRows: rows } = p;
+  if (rows.length <= 10) return "";
+  const days = (n) => `${fmt.num(n)} day${n === 1 ? "" : "s"}`;
+  const found = rows.filter((row) => row.window);
+  const rates = found.map((row) => row.room_median_ach).filter(isNum);
+  const silent = rows.filter((row) => row.status === "no_readings").length;
+  const reasons = new Map();
+  for (const row of rows)
+    if (row.status === "no_decay") reasons.set(rowName(p, row), (reasons.get(rowName(p, row)) || 0) + 1);
+  const missed = [...reasons.values()].reduce((sum, n) => sum + n, 0);
+  const text = [
+    rates.length &&
+      `Median ${fmt.num(median(rates), 2)} ACH, range ${fmt.num(Math.min(...rates), 2)}–${fmt.num(Math.max(...rates), 2)}.`,
+    missed &&
+      `No decay on ${days(missed)}: ${[...reasons]
+        .sort((a, b) => b[1] - a[1])
+        .map(([name, n]) => `${fmt.num(n)} ${name.toLowerCase()}`)
+        .join(", ")}.`,
+    silent && `No readings on ${days(silent)}.`,
+  ].filter(Boolean);
+  return `<div class="foot" data-key="tally"><div class="txt"><b>${fmt.num(found.length)} of ${days(rows.length)} had a clean decay</b><span class="sec">${text.join(" ")}</span></div></div>`;
 }
 
 function windowControls(p) {
@@ -223,32 +453,9 @@ function windowControls(p) {
       ? `<span class="sec">${fmt.num((p.selection[1] - p.selection[0]) / HOUR, 1)} h</span>`
       : '<span class="sec">Drag on the chart or enter times. 3 to 8 hours works best.</span>';
   return `<div class="foot" data-key="window"><span class="sec">Window</span>${input(0, "Window start")}–${input(1, "Window end")}${hint}${
-    fit?.ok && !p.fitting
+    room && fit?.ok && !p.fitting
       ? `<span class="formula" title="t in hours from the start of the window"><i class="dash"></i>${esc(room.name)} fit: ${fmt.num(fit.fitted_baseline_ppm)} + ${fmt.num(amplitude)} · exp(−${fmt.num(fit.ach, 2)} t)</span>`
       : ""
-  }</div>`;
-}
-
-function chips(p) {
-  const { fmt } = p;
-  const windows = [...p.decay.data.windows].reverse();
-  if (!windows.length)
-    return '<div class="foot" data-key="chips"><span class="sec">No decay windows found in this period</span></div>';
-  const shown = p.allChips ? windows : windows.slice(0, 12);
-  const days = windows.map((w) => fmt.day(w.end_ms));
-  const items = shown.map((w, i) => {
-    const on = p.selection?.[0] === w.start_ms && p.selection[1] === w.end_ms;
-    const repeated = days.indexOf(days[i]) !== days.lastIndexOf(days[i]);
-    const label = [
-      days[i] + (repeated ? ` ${fmt.time(w.start_ms)}` : ""),
-      `${fmt.num(w.ach, 2)} ACH`,
-      ...(isNum(w.avg_wind_speed) ? [`${fmt.num(w.avg_wind_speed)} m/s`] : []),
-    ].join(" · ");
-    const title = `Whole-building trace, ${fmt.day(w.start_ms)} ${fmt.time(w.start_ms)} to ${fmt.day(w.end_ms)} ${fmt.time(w.end_ms)}, R² ${fmt.num(w.r_squared, 3)}`;
-    return `<button class="chip" data-act="chip" data-id="${w.start_ms}" aria-pressed="${on}" title="${esc(title)}">${esc(label)}</button>`;
-  });
-  return `<div class="foot chips" data-key="chips"><div class="what sec">Detected decay windows<span title="These rates come from the volume-weighted average of all rooms, so they can differ slightly from the room median above.">Whole-building values</span></div>${items.join("")}${
-    windows.length > shown.length ? `<button class="btn text sm" data-act="all-chips">Show all ${windows.length}</button>` : ""
   }</div>`;
 }
 
@@ -338,7 +545,34 @@ function average(p) {
       : ""
   }<button class="btn text sm" data-act="mode" data-id="occupants">Work it out from occupants</button></div></div>`;
   const wind = Boolean(config.wind_speed_entity);
-  return `${tiles}${chartCard(p)}<div class="two ${wind ? "" : "single"}"><section class="card" data-key="avg-rooms"><div class="card-h"><h2>Average by room</h2></div>${averageRooms(p)}</section>${wind ? windCard(p) : ""}</div>`;
+  return `${tiles}${chartCard(p, readingsLane(p))}<div class="two ${wind ? "" : "single"}"><section class="card" data-key="avg-rooms"><div class="card-h"><h2>Average by room</h2></div>${averageRooms(p)}</section>${wind ? windCard(p) : ""}</div>`;
+}
+
+/** How complete each day is. Average ACH needs readings, not decays, so no decay marks belong here. */
+function readingsLane(p) {
+  const { fmt } = p;
+  const data = p.average.data;
+  const rows = data?.daily_status || [];
+  if (p.average.kind === "24h" || rows.length < 2) return "";
+  const level = ({ coverage_pct: pct }) => (pct >= 75 ? "full" : pct >= 1 ? "part" : "gone");
+  const missing = rows.filter((row) => level(row) !== "full").length;
+  const text = missing
+    ? `${fmt.num(missing)} of ${fmt.num(rows.length)} days ${missing === 1 ? "has" : "have"} missing readings.`
+    : `All ${fmt.num(rows.length)} days have complete readings.`;
+  const grid = columns(p, rows);
+  const { l, r } = chartMargins(windShown(p, data.chartWind));
+  const edge = p.mobile ? 0 : 8;
+  const inset = `margin-left:${l + edge}px;margin-right:${r + edge + (p.mobile ? 4 : 0)}px`;
+  const describe = (row) =>
+    `${fmt.date(row.start_ms)}: ${fmt.num(Math.floor(row.coverage_pct))}% of readings${running(p, row) ? " so far" : ""}`;
+  // Bars thinner than a few pixels would say nothing, so long periods keep the sentence only.
+  const lane =
+    rows.length > (p.mobile ? 45 : 120)
+      ? ""
+      : `<div class="cov" style="${inset};grid-template-columns:${grid}" role="img" aria-label="${esc(text)}">${rows
+          .map((row) => `<span class="${level(row)}" title="${esc(describe(row))}"><i><u style="width:${Math.min(100, row.coverage_pct).toFixed(0)}%"></u></i></span>`)
+          .join("")}</div>`;
+  return `<div class="lane" data-key="readings"><div class="lane-h"><span class="sec">Readings per day</span><span class="key cov-key"><span><i class="full"></i>Complete</span><span><i class="part"></i>Partial</span><span><i class="gone"></i>None</span></span></div>${lane}<p class="sec">${text} Average ACH uses every hour that has readings, with or without a decay.</p></div>`;
 }
 
 function averageRooms(p) {
@@ -384,8 +618,8 @@ function windCard(p) {
   let note = "";
   if (isNum(calmAch) && isNum(windyAch)) {
     const { start, end } = spells.windy;
-    const inside = timeMean(data.indoor_temp, start, end).mean;
-    const outside = timeMean(data.outdoor_temp, start, end).mean;
+    const inside = timeMean(data.indoor_temp, start, Math.min(end, data.end)).mean;
+    const outside = timeMean(data.outdoor_temp, start, Math.min(end, data.end)).mean;
     const actual = isNum(inside) && isNum(outside) ? inside - outside : null;
     const at = (k) => `${fmt.num(heatLoss(windyAch, volume, k))} W`;
     note = `Air changes were ${fmt.num(windyAch / calmAch, 1)} times the calm rate in the windy period. ${
@@ -532,7 +766,8 @@ function heatCard(p) {
   const { fmt } = p;
   const h = heatInputs(p);
   const now = h.measured ? h.indoor - h.outdoor : null;
-  const fits = p.fitSummary();
+  // An inspected fall failed the limits, so it must not become the Decay scenario.
+  const fits = p.inspecting ? { count: 0 } : p.fitSummary();
   const periodMedian = p.decay.data?.decay_ach;
   const avgData = p.average.data;
   const scenarios = [

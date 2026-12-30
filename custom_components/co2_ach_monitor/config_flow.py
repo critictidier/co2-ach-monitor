@@ -43,16 +43,20 @@ def _number(minimum, maximum, unit, step="any"):
 
 def _co2_entity(hass, current=None):
     """Include ppm sensors without requiring a device class or a unit filter."""
+    sensors = hass.states.async_all("sensor")
     matches = {
         state.entity_id
-        for state in hass.states.async_all("sensor")
+        for state in sensors
         if state.attributes.get("device_class") == "carbon_dioxide"
-        or str(state.attributes.get("unit_of_measurement", "")).strip().casefold() == "ppm"
+        or (
+            state.attributes.get("device_class") is None
+            and str(state.attributes.get("unit_of_measurement", "")).strip().casefold() == "ppm"
+        )
     }
     if not matches:
         return _entity("sensor", "carbon_dioxide")
-    if current:
-        # Keep a previously selected sensor editable even while it is offline.
+    if current and not any(state.entity_id == current for state in sensors):
+        # Keep an offline selection editable without re-admitting an incompatible class.
         matches.add(current)
     return selector.EntitySelector(
         {"filter": {"domain": "sensor"}, "include_entities": sorted(matches)}
@@ -172,6 +176,7 @@ class _Forms:
             elif error := _building_error(values, self.pending["rooms"]):
                 errors["base"] = error
             else:
+                values["averaging_days"] = int(values["averaging_days"])
                 values["outdoor_co2_entity"] = (
                     self.pending.get("outdoor_co2_entity") if mode == "sensor" else None
                 )

@@ -13,6 +13,23 @@ import {
 const SNAP_MS = 5 * MINUTE;
 let clipCount = 0;
 
+/** Longer strips label and rule only every few days. */
+export const dayStep = (count) => Math.ceil(count / 8);
+
+/** Distance from the chart's edges to its plot area. Day strips use it to line up with the plot. */
+export const chartMargins = (wind) => ({ l: 44, r: wind ? 36 : 12 });
+
+/** Keep the last result while its inputs are the same. Tracing thousands of readings is the slow part. */
+function memo(state, name, inputs, compute) {
+  const cache = (state.memo ??= new Map());
+  const last = cache.get(name);
+  if (last && last.inputs.length === inputs.length && last.inputs.every((v, i) => Object.is(v, inputs[i])))
+    return last.value;
+  const value = compute();
+  cache.set(name, { inputs, value });
+  return value;
+}
+
 function niceStep(span, count) {
   const raw = span / count;
   const unit = 10 ** Math.floor(Math.log10(raw));
@@ -69,7 +86,8 @@ function timeTicks(fmt, [start, end], narrow) {
     for (let h = 0; ; h += step) {
       const t = fmt.epoch(p.year, p.month, p.day, h);
       if (t > end) return ticks;
-      if (t >= start) ticks.push([t, fmt.parts(t).hour ? fmt.time(t) : fmt.day(t)]);
+      if (t >= start && t !== ticks.at(-1)?.[0])
+        ticks.push([t, fmt.parts(t).hour ? fmt.time(t) : fmt.day(t)]);
     }
   }
   const step = Math.max(1, Math.ceil(hours / 24 / (narrow ? 5 : 11)));
@@ -91,10 +109,10 @@ function valueAt(points, t, maxGap) {
   return nearest && Math.abs(nearest[0] - t) <= maxGap ? nearest[1] : null;
 }
 
-/** Sample the analytic fit, so sparse sensors still get a smooth curve. */
+/** Sample the analytic fit, so sparse sensors and fits without a returned curve get a smooth line. */
 export function fitCurve(fit) {
-  const start = fit.fitted_curve[0][0];
-  const end = fit.fitted_curve.at(-1)[0];
+  const start = fit.fitted_curve?.length ? fit.fitted_curve[0][0] : fit.start_ms;
+  const end = fit.fitted_curve?.length ? fit.fitted_curve.at(-1)[0] : fit.end_ms;
   const amplitude = fit.fitted_start_ppm - fit.fitted_baseline_ppm;
   return Array.from({ length: 61 }, (_, i) => {
     const t = start + ((end - start) * i) / 60;
@@ -104,8 +122,11 @@ export function fitCurve(fit) {
 
 /**
  * Time series chart.
- * range, series [{id,name,color,points}], wind, bands [{start,end,label}], window [ms,ms],
- * curve [[ms,ppm]], focus (room id), gap (ms), daily, spark, onSelect(window).
+ * width (content width, measured here when unknown), range, series [{id,name,color,points}], wind,
+ * bands [{start,end,label,found}], skipped [{start,end,label}] for outlined falls, window [ms,ms],
+ * curve [[ms,ppm]], focus (room id), gap (ms), daily, spark, until (ms, where readings end),
+ * onSelect(window), onPick(skipped fall), days [ms] for midnight lines in place of the time axis,
+ * which a day strip then provides.
  */
 export function drawChart(host, options) {
   const state = (host.chartState ??= {});
@@ -113,11 +134,12 @@ export function drawChart(host, options) {
   if (state.drag) return; // Redrawn when the drag ends.
   const { fmt, range, series, height, spark, bands = [], curve, focus, onSelect } = options;
   const gap = options.gap ?? CO2_GAP_MS;
-  const width = Math.round(host.clientWidth);
+  const width = Math.round(options.width ?? host.clientWidth);
   if (!width) return;
   const wind = options.wind?.length ? options.wind : null;
+  const { days, skipped = [] } = options;
   const lane = wind ? 64 : 0;
-  const margin = spark ? { l: 0, r: 0, t: 4, b: 4 } : { l: 44, r: wind ? 36 : 12, t: 14, b: 26 };
+  const margin = spark ? { l: 0, r: 0, t: 4, b: 4 } : { ...chartMargins(wind), t: 14, b: days ? 8 : 26 };
   const plotWidth = width - margin.l - margin.r;
   const bottom = height - margin.b;
   const laneTop = bottom - lane;
@@ -125,15 +147,26 @@ export function drawChart(host, options) {
   const x = (t) => margin.l + ((t - range[0]) / (range[1] - range[0])) * plotWidth;
   const time = (px) => range[0] + ((px - margin.l) / plotWidth) * (range[1] - range[0]);
 
-  const lines = series.map((s) => ({ ...s, runs: segments(s.points, range, gap) }));
-  let low = Infinity;
-  let high = -Infinity;
-  for (const run of [...lines.flatMap((line) => line.runs), curve || []])
-    for (const [t, v] of run)
-      if (t >= range[0] && t <= range[1]) {
-        low = Math.min(low, v);
-        high = Math.max(high, v);
-      }
+  const extent = (runs) => {
+    let low = Infinity;
+    let high = -Infinity;
+    for (const run of runs)
+      for (const [t, v] of run)
+        if (t >= range[0] && t <= range[1]) {
+          low = Math.min(low, v);
+          high = Math.max(high, v);
+        }
+    return [low, high];
+  };
+  const trace = (name, points, maxGap) =>
+    memo(state, `runs ${name}`, [points, ...range, maxGap], () => {
+      const runs = segments(points, range, maxGap);
+      return { runs, extent: extent(runs) };
+    });
+  const lines = series.map((s) => ({ ...s, ...trace(s.id, s.points, gap) }));
+  const extents = [...lines.map((line) => line.extent), extent(curve ? [curve] : [])];
+  let low = Math.min(...extents.map((e) => e[0]));
+  let high = Math.max(...extents.map((e) => e[1]));
   const empty = low === Infinity;
   if (empty) [low, high] = [400, 1200];
   if (high - low < 40) [low, high] = [low - 20, high + 20];
@@ -154,7 +187,15 @@ export function drawChart(host, options) {
       out.push(
         `<line class="grid" x1="${margin.l}" x2="${right}" y1="${y(v)}" y2="${y(v)}"/><text class="tick" x="${margin.l - 8}" y="${y(v) + 4}" text-anchor="end">${fmt.num(v)}</text>`
       );
-    for (const [t, label] of timeTicks(fmt, range, width < 560)) {
+    const narrow = width < 560;
+    if (days)
+      for (const [i, t] of days.entries()) {
+        if (i % dayStep(days.length)) continue;
+        const px = x(t);
+        if (px > margin.l + 1 && px < right - 1)
+          out.push(`<line class="grid" x1="${px.toFixed(1)}" x2="${px.toFixed(1)}" y1="${margin.t}" y2="${height}"/>`);
+      }
+    for (const [t, label] of days ? [] : memo(state, "ticks", [fmt.key, ...range, narrow], () => timeTicks(fmt, range, narrow))) {
       const px = x(t);
       if (px >= margin.l + 14 && px <= right - 12)
         out.push(`<text class="tick" x="${px.toFixed(1)}" y="${height - 7}" text-anchor="middle">${esc(label)}</text>`);
@@ -164,9 +205,21 @@ export function drawChart(host, options) {
     const left = Math.max(margin.l, x(band.start));
     const end = Math.min(right, x(band.end));
     if (end - left < 1) continue;
-    out.push(`<rect class="band" x="${left}" y="${margin.t}" width="${end - left}" height="${bottom - margin.t}"/>`);
+    out.push(`<rect class="band${band.found ? " found" : ""}" x="${left}" y="${margin.t}" width="${end - left}" height="${bottom - margin.t}"/>`);
     if (band.label)
       out.push(`<text class="band-label" x="${(left + end) / 2}" y="${margin.t + 14}" text-anchor="middle">${esc(band.label)}</text>`);
+  }
+  const labels = [];
+  for (const fall of skipped) {
+    const left = Math.max(margin.l + 1, x(fall.start));
+    const end = Math.min(right - 1, x(fall.end));
+    if (end - left < 2) continue;
+    out.push(`<rect class="skipped" x="${left.toFixed(1)}" y="${margin.t}" width="${(end - left).toFixed(1)}" height="${bottom - margin.t}" rx="6"/>`);
+    const text = end - left > 170 ? fall.label : end - left > 64 ? "Skipped" : "";
+    const middle = (left + end) / 2;
+    // Leave the first line to the axis unit when both would share the corner.
+    const drop = middle - (text.length * 7) / 2 < margin.l + 74 ? 32 : 18;
+    if (text) labels.push(`<text class="skipped-label" x="${middle.toFixed(1)}" y="${margin.t + drop}" text-anchor="middle">${esc(text)}</text>`);
   }
   if (options.window || onSelect) {
     const grip = `<rect class="win-grip" y="${margin.t + plotHeight / 2 - 14}" width="8" height="28" rx="4"/>`;
@@ -176,10 +229,8 @@ export function drawChart(host, options) {
     );
   }
   if (wind) {
-    const runs = segments(wind, range, options.windGap ?? WIND_GAP_MS);
-    let peak = 4;
-    for (const run of runs)
-      for (const point of run) peak = Math.max(peak, point[1]);
+    const { runs, extent: windExtent } = trace("wind", wind, options.windGap ?? WIND_GAP_MS);
+    const peak = Math.max(4, windExtent[1]);
     const top = Math.ceil(peak / 4) * 4;
     const yWind = (v) => bottom - (v / top) * lane;
     out.push(
@@ -187,19 +238,25 @@ export function drawChart(host, options) {
       ...[0, top / 2, top].map((v) => `<text class="tick" x="${right + 8}" y="${yWind(v) + 4}">${v}</text>`),
       `<g clip-path="url(#${clip})">`
     );
-    for (const run of runs) {
-      const path = linePath(run, x, yWind);
-      out.push(`<path class="wind-area" d="${path}L${x(run.at(-1)[0]).toFixed(1)} ${bottom}L${x(run[0][0]).toFixed(1)} ${bottom}Z"/><path class="wind" d="${path}"/>`);
-    }
+    out.push(
+      memo(state, "path wind", [runs, width, height, margin.b, top], () =>
+        runs
+          .map((run) => {
+            const path = linePath(run, x, yWind);
+            return `<path class="wind-area" d="${path}L${x(run.at(-1)[0]).toFixed(1)} ${bottom}L${x(run[0][0]).toFixed(1)} ${bottom}Z"/><path class="wind" d="${path}"/>`;
+          })
+          .join("")
+      )
+    );
     out.push(`</g><text class="unit" x="${margin.l + 6}" y="${laneTop + 13}">Wind speed, m/s</text>`);
   }
   out.push(`<g clip-path="url(#${clip})">`);
   for (const line of lines)
     out.push(
-      `<path class="line" data-series="${esc(line.id)}" style="stroke:${line.color}${focus && focus !== line.id ? ";opacity:.55" : ""}" d="${line.runs.map((run) => linePath(run, x, y)).join("")}"/>`
+      `<path class="line" data-series="${esc(line.id)}" style="stroke:${line.color}${focus && focus !== line.id ? ";opacity:.55" : ""}" d="${memo(state, `path ${line.id}`, [line.runs, width, height, lane, margin.r, margin.b, ...bounds], () => line.runs.map((run) => linePath(run, x, y)).join(""))}"/>`
     );
   if (curve) out.push(`<path class="fit" d="${linePath(curve, x, y)}"/>`);
-  out.push("</g>");
+  out.push("</g>", ...labels);
   if (!spark && !bands.some((band) => band.label && x(band.start) < margin.l + 70))
     out.push(`<text class="unit" x="${margin.l + 6}" y="${margin.t + 12}">CO₂, ppm</text>`);
   if (empty)
@@ -218,18 +275,21 @@ export function drawChart(host, options) {
   const placeWindow = (selected) => {
     const rect = svg.querySelector(".win");
     if (!rect) return;
-    svg.querySelectorAll(".selection,.grips").forEach((g) => g.setAttribute("visibility", selected ? "visible" : "hidden"));
+    const set = (el, name, value) => {
+      if (el.getAttribute(name) !== String(value)) el.setAttribute(name, value);
+    };
+    svg.querySelectorAll(".selection,.grips").forEach((g) => set(g, "visibility", selected ? "visible" : "hidden"));
     if (!selected) return;
     const px = selected.map(x);
-    rect.setAttribute("x", px[0]);
-    rect.setAttribute("width", Math.max(0, px[1] - px[0]));
+    set(rect, "x", px[0]);
+    set(rect, "width", Math.max(0, px[1] - px[0]));
     svg.querySelectorAll(".win-edge").forEach((el, i) => {
-      el.setAttribute("x1", px[i]);
-      el.setAttribute("x2", px[i]);
+      set(el, "x1", px[i]);
+      set(el, "x2", px[i]);
     });
     svg.querySelectorAll(".win-grip").forEach((el, i) => {
-      el.setAttribute("x", px[i] - 4);
-      el.setAttribute("visibility", px[i] < margin.l - 1 || px[i] > right + 1 ? "hidden" : "inherit");
+      set(el, "x", px[i] - 4);
+      set(el, "visibility", px[i] < margin.l - 1 || px[i] > right + 1 ? "hidden" : "inherit");
     });
   };
   placeWindow(options.window);
@@ -250,18 +310,20 @@ export function drawChart(host, options) {
       lines.map((line) => row(`<i style="background:${line.color}"></i>`, line.name, reading(line.points, gap, 0, "ppm"))).join("") +
       (wind ? row('<i class="w"></i>', "Wind", reading(wind, options.windGap ?? WIND_GAP_MS, 1, "m/s")) : "");
     tip.hidden = false;
-    const left = px + tip.offsetWidth + 24 > width ? px - tip.offsetWidth - 12 : px + 12;
+    const tipWidth = tip.offsetWidth;
+    const left = px + tipWidth + 24 > width ? px - tipWidth - 12 : px + 12;
     tip.style.left = `${Math.max(0, left)}px`;
     tip.style.top = `${margin.t}px`;
     cross.setAttribute("x1", px);
     cross.setAttribute("x2", px);
     cross.setAttribute("visibility", "visible");
   };
+  const last = Math.min(range[1], options.until ?? Infinity);
   // The SVG can stay identical while the underlying readings or selection change.
   state.move = (px) => {
     if (!state.drag) return showTip(px);
     const t = Math.round(time(px) / SNAP_MS) * SNAP_MS;
-    const clamped = Math.max(range[0], Math.min(range[1], t));
+    const clamped = Math.max(range[0], Math.min(last, t));
     state.drag.window = [state.drag.anchor, clamped].sort((a, b) => a - b);
     placeWindow(state.drag.window);
   };
@@ -272,8 +334,8 @@ export function drawChart(host, options) {
     const anchor =
       distances[edge] <= reach
         ? selected[1 - edge] // Hold the opposite edge while this handle moves.
-        : Math.max(range[0], Math.min(range[1], Math.round(time(px) / SNAP_MS) * SNAP_MS));
-    state.drag = { anchor };
+        : Math.max(range[0], Math.min(last, Math.round(time(px) / SNAP_MS) * SNAP_MS));
+    state.drag = { anchor, pressed: time(px) };
   };
   if (!changed) return;
 
@@ -323,6 +385,10 @@ export function drawChart(host, options) {
     state.drag = null;
     if (commit && drag.window && drag.window[1] - drag.window[0] >= MIN_WINDOW_MS)
       state.options.onSelect?.(drag.window);
+    else if (commit && !drag.window) {
+      const fall = state.options.skipped?.find((f) => drag.pressed >= f.start && drag.pressed <= f.end);
+      if (fall) state.options.onPick?.(fall);
+    }
     drawChart(host, state.options);
   };
   svg.onpointerup = finish(true);
@@ -330,8 +396,7 @@ export function drawChart(host, options) {
 }
 
 /** Daily air change rate against wind speed. points: [{wind, ach, marked, label}]. */
-export function drawScatter(host, { fmt, points }) {
-  const width = Math.round(host.clientWidth);
+export function drawScatter(host, { fmt, points, width = Math.round(host.clientWidth) }) {
   if (!width) return;
   const key = JSON.stringify([width, fmt.key, points]);
   if (host.firstElementChild && host.scatterKey === key) return;
@@ -342,7 +407,8 @@ export function drawScatter(host, { fmt, points }) {
   const far = Math.max(4, Math.ceil(Math.max(...points.map((p) => p.wind)) / 4) * 4);
   const x = (v) => margin.l + (v / far) * (width - margin.l - margin.r);
   const y = (v) => height - margin.b - (v / top) * (height - margin.t - margin.b);
-  const out = ['<text class="unit" x="4" y="12">Daily ACH against wind speed, compared days highlighted</text>'];
+  const title = `Daily ACH against wind speed${width < 380 ? "" : ", compared days highlighted"}`;
+  const out = [`<text class="unit" x="4" y="12">${title}</text>`];
   for (let i = 0; i <= 2; i++) {
     const v = (top * i) / 2;
     out.push(
@@ -363,8 +429,7 @@ export function drawScatter(host, { fmt, points }) {
 }
 
 /** CO₂ production through the day, from calculate_schedule intervals. */
-export function drawProfile(host, { fmt, intervals }) {
-  const width = Math.round(host.clientWidth - 32);
+export function drawProfile(host, { fmt, intervals, width = Math.round(host.clientWidth - 32) }) {
   if (width <= 0) return;
   const key = JSON.stringify([width, fmt.key, intervals]);
   if (host.firstElementChild && host.profileKey === key) return;

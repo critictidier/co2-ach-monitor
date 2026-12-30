@@ -4,7 +4,7 @@ Status: implemented in `custom_components/co2_ach_monitor/frontend/`. The [user 
 
 ## 1. Reference
 
-The HTML mockups in section 2 are the original design reference. The shipped interface has since moved on: v0.2.0 changes are listed in section 8, and `docs/screenshots/` shows the current screens. If they disagree, the shipped interface wins.
+The HTML mockups in section 2 are the original design reference. The shipped interface has since moved on: v0.2.0 and v0.4.0 changes are listed in section 8, and `docs/screenshots/` shows the current screens. If they disagree, the shipped interface wins.
 
 ## 2. Mockups
 
@@ -47,6 +47,8 @@ Local tokens, all derived from the ones above:
 | `--co2-primary-tint` | 14% primary | Selected row, chip, segment, decay window |
 | `--co2-primary-line` | 50% primary | Outline of selected controls |
 | `--co2-control-fill` | 6% primary text | Segment track, bar track, period bands |
+| `--co2-warn-ink` | Light: `color-mix(in srgb, var(--warning-color) 50%, black)`. Dark: `var(--warning-color)` | Amber text: decay age, advice icons |
+| `--co2-mark` | 80% `--secondary-text-color` | Outline of hollow marks and skipped falls |
 | `--co2-series-1` to `-6` | `--color-1`, `--color-41`, `--color-42`, `--color-5`, `--color-11`, `--color-36` | Room lines, in this fixed order |
 
 Pick the dark `--co2-primary-ink` from `hass.themes.darkMode`, not from the OS setting.
@@ -60,7 +62,7 @@ Type is `--ha-font-family-body` (Roboto): page title and card titles 20/28, tile
 - Content is at most 1240px wide.
 - Use the panel's `narrow` property for the mobile layout. The mockups switch at 720px.
 
-On mobile, tables become two-line rows, tiles go two per row, detected windows scroll sideways, and `Refine` becomes an icon button with an `aria-label`.
+On mobile, tables become two-line rows, tiles go two per row, the 30-day bars become a calendar with six columns, and `Refine` becomes an icon button with an `aria-label`.
 
 ## 5. Screens
 
@@ -70,11 +72,15 @@ On mobile, tables become two-line rows, tiles go two per row, detected windows s
 2. Chart: up to 6 rooms. Wind speed has its own lane under the CO₂ plot, with its axis on the right and a switch to hide it.
 3. Drag on the chart to select a window, or drag either handle. The two time fields do the same for keyboard users. Minimum window is 25 minutes; 3 to 8 hours works best.
 4. The dashed curve is the fit for the selected room, with its equation below the chart. Clicking a table row changes the room. Other lines fade to 55%.
-5. Detected window chips show `Jan 14 · 0.35 ACH · 2 m/s`. Choosing one opens that night, selects the window and fits all rooms.
+5. Day marks replace the window chips of earlier versions: filled for a decay, hollow for none, a dash without readings. They use the primary colour, never green, because a missing decay is not a fault.
+   - **24h** always shows the real last 24 hours and never jumps to an older decay by itself. Up to three skipped falls get a dashed outline, and a notice states the reason with `Inspect` and `Show last decay`. A strip of 7 days sits below.
+   - **7d** puts one cell under each local day of the plot. All decays are shaded and the selected one is brighter.
+   - **30d** uses one bar per day from 720px and a calendar below that. Custom periods over 45 days always use the calendar. A tally counts the reasons.
+   - One detail row under the strip serves every form, so nothing depends on hovering.
 6. A new drag runs a quick fit. `Refine` runs the full fit for that room.
 7. Colour swatches and legend entries both show or hide a room, and hiding a room removes it from the medians.
 
-Rooms without a usable decay stay in the table with a reason and a disabled `Refine`: `Rising, room occupied`, `Drop under 120 ppm`, `Window too short`, `No clean decay`.
+Rooms without a usable decay stay in the table with a reason and a disabled `Refine`: `Rising, room occupied`, `Drop under 120 ppm`, `Window too short`, `No clean decay`. A fit with `baseline_unstable` gets a visible notice, not a tooltip.
 
 Fit quality labels are a design proposal, not from OpenEnergyMonitor: good at R² 0.98 and above, fair from 0.90 (the backend's default `min_r2`), poor below. The drop limit comes from `min_drop_ppm`.
 
@@ -83,7 +89,8 @@ Fit quality labels are a design proposal, not from OpenEnergyMonitor: good at R�
 1. Tiles: total volume, volume-weighted mean CO₂, average ACH with sensitivity bars, and an editable daily production.
 2. Sensitivity has two bars on one shared scale: production ±30% (0.40 to 0.75) and CO₂ ±100 ppm (0.46 to 0.78). They stay separate because combining both extremes gives 0.32 to 1.01, which overstates the likely error.
 3. From 14 days up, the chart plots daily means (recorder statistics, period `day`). Hourly lines for six rooms are unreadable at that range.
-4. Effect of wind compares the calmest and windiest periods and plots daily ACH against wind speed. Hide the card when no wind sensor is configured.
+4. A grey lane shows readings per day as Complete (75% or more), Partial or None (under 1%). It has no decay marks, because this method does not need decays.
+5. Effect of wind compares the calmest and windiest periods and plots daily ACH against wind speed. Hide the card when no wind sensor is configured.
 
 `ACH = (L/day ÷ 24) ÷ (V × 1000 × 10⁻⁶ × (C − C₀))`, with C₀ = 420 ppm.
 
@@ -106,7 +113,8 @@ title: Ventilation   # optional
 entry_id: abc123     # optional, defaults to the first building
 ```
 
-- Compact: R² badge, baseline, decay ACH, average ACH, heat loss, decay sparkline, `Open full analysis`.
+- Compact: age of the last decay, R² badge, decay ACH, average ACH, ventilation heat loss, decay sparkline with its baseline, up to 7 day marks, `Open full analysis`.
+- The age is neutral up to 2 days, amber from 3 days, and from 7 days the card also gives the latest reason. The day marks link to `/co2-ach-monitor?range=7d`.
 - Expanded: adds the Decay/Average switch and a 200px chart. The chart has hover but no drag selection; that belongs in the panel.
 - Works from 360 to 480px wide. Every key can also be set in the visual editor, `co2-ach-card-editor`.
 
@@ -116,8 +124,9 @@ entry_id: abc123     # optional, defaults to the first building
 |---|---|
 | Loading | Keep the layout, show a spinner in the chart area |
 | Refreshing | Spin the refresh icon, keep old values visible |
-| No decay in the window | Tiles show `–`, first tile says `No decay in this window` |
-| No windows detected | Replace the chips with `No decay windows found in this period` |
+| No decay in the last 24 hours | Tiles show `–` and the first one gives the last known rate. The notice states the reason |
+| No decay on a selected day | The detail row states the reason, with `Inspect` if there was a fall |
+| Skipped fall under inspection | First tile and notice say `Skipped fall, not counted`. The day keeps its mark |
 | No sensors configured | One card with a button to the options flow |
 | Sensor unavailable | Leave a gap in the line; do not interpolate |
 | No wind sensor | Hide the switch, wind lane, wind column and wind card |
@@ -134,17 +143,19 @@ Checked against `docs/api-contract.md`.
 |---|---|
 | Rooms, volumes, line colours | `get_config.rooms[]`. A room's own `color` wins; `--co2-series-n` is the default for new rooms |
 | Chart lines, wind lane | `get_series.rooms[].co2`, `get_series.wind_speed` |
-| Detected window chips | `get_series.windows[]`: `start_ms`, `ach`, `avg_wind_speed` |
-| Decay table rows and fit curve | `fit_decay` once per room for the selected window; `refine: true` from the button |
+| Day marks, reasons, readings lane | `get_series.daily_status[]`, requested with one `days` entry per local day |
+| Shaded and selected decays | `get_series.windows[]` |
+| Skipped falls | `get_series.rejected_candidates[]` |
+| Decay table rows and fit curve | `windows[].room_fits` and `rooms[].windows[]` for detected windows. `fit_decay` only for dragged or typed windows, `Refine` and `Inspect` |
 | Average tile and sensitivity bars | `average.ach`, `production_ach_low/high`, `sensor_ach_low/high` |
 | Schedule L/h and total | `calculate_schedule`; `Apply` sends `save: true` |
 
 Settled for the implementation:
 
-1. **Card name.** The element is `co2-ach-card`, served from `/co2_ach_monitor_static/co2-ach-card.js` and registered as `co2-ach-card` in `window.customCards`.
-2. **Decay tiles.** ACH, fitted baseline and R² are medians of the `fit_decay` results over visible rooms with a valid fit in the selected window. A fit is valid from R² 0.80, or from `min_r2` if that is lower.
+1. **Card name.** The element is `co2-ach-card`, served from `/co2_ach_monitor_static/0.4.0/co2-ach-card.js` and registered as `co2-ach-card` in `window.customCards`.
+2. **Decay tiles.** ACH, fitted baseline and R² are medians of the room fits over visible rooms with a valid fit in the selected window. A fit is valid from R² 0.80, or from `min_r2` if that is lower.
 3. **Decay heat loss.** `0.336 × decay ACH × total_volume_m3` in W/K, computed in the frontend. The tile shows W at the measured mean ΔT when both temperature sensors have readings, and always at the design ΔT.
-4. **Building chips.** Chips come from `get_series.windows` and are labelled `Whole-building values`, because they can differ from the room median. Choosing one fits all visible rooms with `refine: true`. Dragging and typing use `refine: false`.
+4. **Day values.** Cells show `room_median_ach`, the same number as the first tile, and not the whole-building `ach`. Hiding a room changes the tile but not the cells, so the strip then says `all rooms`. Dragging and typing use `refine: false`. `Inspect` uses `refine: true` on the exact endpoints and shows any decaying fit.
 5. **No-fit reasons.** Derived in this order from the room's series and the configured limits: `Window too short` (`min_duration_hours`), `Sensor unavailable`, `Rising, room occupied`, `Drop under <N> ppm` (`min_drop_ppm`), then `No clean decay`. A quick fit that fails is retried once with a free baseline before `No clean decay` is shown.
 6. **Production field.** Editing L/day on screen 2 is a local preview. Only `Apply to integration` on screen 3 saves.
 7. **Scenario presets.** Low, Central and High apply their daily pattern to the people in the table, so they stay comparable for any household.
@@ -170,6 +181,17 @@ Settled for the implementation:
 | Outdoor level | The baseline and mean CO₂ tiles name the source and coverage |
 | Comparisons | Each day and each calm or windy spell uses its own outdoor baseline |
 | After Apply | The low and high limits from the save response update the Average bars at once |
+
+**Changes in v0.4.0**
+
+| Area | Design |
+|---|---|
+| Days | Marks for decay, no decay and no readings replace the window chips |
+| 24h view | Stays on the last 24 hours and explains skipped falls |
+| Periods | 7d and 30d run from local midnight to midnight. Requests end now, and day lengths follow clock changes |
+| Daily means | A day needs half of its full length to be drawn and 75% to be compared, so an unfinished day does not count early |
+| Loading | Detected windows need no further requests. Cards and the panel share reads for 15 seconds, and **Refresh** bypasses them |
+| Drawing | Charts take their width from a `ResizeObserver`, reuse unchanged paths and measure the page only for a pointer |
 
 ## 9. Accessibility and theme notes
 

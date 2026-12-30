@@ -16,6 +16,7 @@ _URL = "https://air-quality-api.open-meteo.com/v1/air-quality"
 _MAX_ENTRIES = 32
 _CACHE_TTL = 3600
 _RETRY_AFTER = 60
+_STALE_TTL = 24 * 3600
 
 
 class _DayRange:
@@ -23,7 +24,7 @@ class _DayRange:
 
     def __init__(self):
         self.lock = asyncio.Lock()
-        self.expires = 0
+        self.expires = self.retry_at = 0
         self.points = []
 
 
@@ -62,14 +63,35 @@ async def async_fetch(hass, start_ms, end_ms):
 
     lat, lon = round(latitude, 2), round(longitude, 2)
     key = (lat, lon, first, last)
-    cache = hass.data[DOMAIN].setdefault("open_meteo", {})
+    state = hass.data[DOMAIN]
+    cache = state.setdefault("open_meteo", {})
+    now = monotonic()
+
+    def select(points):
+        return [(ts, ppm) for ts, ppm in points if start_ms <= ts <= end_ms]
+
+    # A wider chart may already contain every hour needed for a manual fit.
+    fresh = max(
+        (
+            item
+            for (x, y, a, b), item in cache.items()
+            if (x, y) == (lat, lon) and a <= first and last <= b and now < item.expires
+        ),
+        key=lambda item: item.expires,
+        default=None,
+    )
+    if fresh is not None:
+        return select(fresh.points)
     if key not in cache:
         if len(cache) >= _MAX_ENTRIES:
             del cache[next(iter(cache))]
         cache[key] = _DayRange()
     entry = cache[key]
     async with entry.lock:
-        if monotonic() >= entry.expires:
+        now = monotonic()
+        if now < entry.expires:
+            return select(entry.points)
+        if now >= entry.retry_at:
             params = {
                 "latitude": lat,
                 "longitude": lon,
@@ -82,15 +104,32 @@ async def async_fetch(hass, start_ms, end_ms):
                 session = async_get_clientsession(hass)
                 async with session.get(_URL, params=params, timeout=10) as response:
                     response.raise_for_status()
-                    entry.points = _parse(await response.json())
-            except (ClientError, TimeoutError, ValueError, KeyError, TypeError) as err:
-                # Exception messages can include the URL and location.
-                _LOGGER.debug("Open-Meteo outdoor CO₂ unavailable (%s)", type(err).__name__)
-                entry.points = []
-                entry.expires = monotonic() + _RETRY_AFTER
-                return []
-            entry.expires = monotonic() + _CACHE_TTL
-        return [(ts, ppm) for ts, ppm in entry.points if start_ms <= ts <= end_ms]
+                    points = _parse(await response.json())
+            except (ClientError, TimeoutError, OSError, ValueError, KeyError, TypeError) as err:
+                # Exception messages can include a URL with the location.
+                if not state.get("open_meteo_unavailable"):
+                    _LOGGER.warning("Open-Meteo outdoor CO₂ unavailable (%s)", type(err).__name__)
+                state["open_meteo_unavailable"] = True
+                entry.retry_at = monotonic() + _RETRY_AFTER
+            else:
+                if state.pop("open_meteo_unavailable", False):
+                    _LOGGER.info("Open-Meteo outdoor CO₂ available again")
+                entry.points = points
+                entry.expires = monotonic() + _CACHE_TTL
+                return select(points)
+
+        # Never extend data lifetime on failure. Include partial overlap across midnight.
+        stale = {}
+        for (x, y, a, b), item in sorted(cache.items(), key=lambda pair: pair[1].expires):
+            if (
+                (x, y) == (lat, lon)
+                and a <= last
+                and first <= b
+                and item.expires
+                and now - (item.expires - _CACHE_TTL) <= _STALE_TTL
+            ):
+                stale.update(select(item.points))
+        return sorted(stale.items())
 
 
 def latest_value(points):

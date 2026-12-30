@@ -11,8 +11,10 @@ export const MIN_WINDOW_MS = 25 * MINUTE;
 export const CO2_GAP_MS = 2 * HOUR;
 export const WIND_GAP_MS = 6 * HOUR;
 const HEAT_FACTOR = 0.336;
-const MAX_SUBPERIODS = 400;
+const MAX_PERIODS = 400;
 const USABLE_R2 = 0.8;
+const CACHE_MS = 15_000;
+const reads = new WeakMap();
 const baselineIndexes = new WeakMap();
 
 export const isNum = (v) => typeof v === "number" && Number.isFinite(v);
@@ -29,16 +31,60 @@ export const callApi = (hass, command, entryId, fields = {}) =>
 
 export const iso = (ms) => new Date(ms).toISOString();
 
-/** Optional `days` ([start, end] pairs) ask for a separate outdoor baseline per day. */
-export const getSeries = (hass, entryId, start, end, days, forceRefresh = false) =>
-  callApi(hass, "get_series", entryId, {
+/** One cache per connection, so cards and the panel on the same page share their reads. */
+function cacheOf(hass) {
+  const connection = hass.connection || hass.callWS;
+  if (!reads.has(connection)) reads.set(connection, new Map());
+  return reads.get(connection);
+}
+
+/** Share in-flight and recently completed reads. Callers must not change the result. */
+export function sharedRead(hass, key, forceRefresh, read) {
+  const cache = cacheOf(hass);
+  const id = JSON.stringify([hass.user?.id, ...key]);
+  if (!forceRefresh && cache.has(id)) return cache.get(id);
+  const request = read();
+  cache.set(id, request);
+  const clear = () => {
+    if (cache.get(id) === request) cache.delete(id);
+  };
+  request.then(() => setTimeout(clear, CACHE_MS), clear);
+  return request;
+}
+
+/** Saved settings change every result, so nothing read before them may be reused. */
+export const forgetReads = (hass) => cacheOf(hass).clear();
+
+/** Settings and the time they were read. Sharing `end` makes later requests identical too. */
+export const getConfig = (hass, entryId, forceRefresh = false) =>
+  sharedRead(hass, ["config", entryId], forceRefresh, async () => ({
+    config: await callApi(hass, "get_config", entryId),
+    end: Date.now(),
+  }));
+
+/**
+ * `days` and `subperiods` are [start, end] pairs. Days ask for one status row each, subperiods for
+ * a separate outdoor baseline each. Without decay the backend skips detection altogether.
+ */
+export function getSeries(
+  hass,
+  entryId,
+  start,
+  end,
+  { days, subperiods, includeDecay = true, forceRefresh = false } = {}
+) {
+  const periods = (pairs) => pairs.slice(-MAX_PERIODS).map(([start_ms, end_ms]) => ({ start_ms, end_ms }));
+  const fields = {
     start_iso: iso(start),
     end_iso: iso(end),
-    ...(forceRefresh ? { force_refresh: true } : {}),
-    ...(days
-      ? { subperiods: days.slice(0, MAX_SUBPERIODS).map(([start_ms, end_ms]) => ({ start_ms, end_ms })) }
-      : {}),
-  });
+    ...(includeDecay ? {} : { include_decay: false }),
+    ...(days ? { days: periods(days) } : {}),
+    ...(subperiods ? { subperiods: periods(subperiods) } : {}),
+  };
+  return sharedRead(hass, ["series", entryId, fields], forceRefresh, () =>
+    callApi(hass, "get_series", entryId, { ...fields, ...(forceRefresh ? { force_refresh: true } : {}) })
+  );
+}
 
 export function errorText(err) {
   const text = {
@@ -69,6 +115,44 @@ export function roomColor(room, index) {
   if (slot >= 0) return `var(--co2-series-${slot + 1}, ${color})`;
   if (/^(#[\da-f]{3,8}|[a-z]+|var\(--[\w-]+\)|(rgb|hsl)a?\([\d\s.,%/]+\))$/i.test(color)) return color;
   return `var(--co2-series-${(index % 6) + 1}, var(--primary-color))`;
+}
+
+/**
+ * Content widths reported by the browser after layout. Reading clientWidth right after a DOM
+ * update would force another layout, so charts do that only until their first report arrives.
+ */
+export class WidthTracker {
+  constructor(onChange) {
+    this.widths = new Map();
+    this.observer = new ResizeObserver((entries) => {
+      const changed = entries.filter(({ target, contentRect }) => {
+        if (!target.isConnected) {
+          this.observer.unobserve(target);
+          this.widths.delete(target);
+          return false;
+        }
+        const width = Math.round(contentRect.width);
+        if (this.widths.get(target) === width) return false;
+        this.widths.set(target, width);
+        return true;
+      });
+      if (changed.length) onChange(changed.map(({ target }) => target));
+    });
+  }
+
+  /** The last reported width, or undefined while the first report is pending. */
+  of(element) {
+    if (!this.widths.has(element)) {
+      this.widths.set(element, undefined);
+      this.observer.observe(element);
+    }
+    return this.widths.get(element);
+  }
+
+  disconnect() {
+    this.observer.disconnect();
+    this.widths.clear();
+  }
 }
 
 /** Update a subtree in place, so focus, scroll position and half-typed values survive. */
@@ -178,6 +262,22 @@ export class Formatter {
     return this._date("day", { day: "numeric", month: "short" }).format(ms);
   }
 
+  /** Weekday and date. A calendar cell is easier to place with both. */
+  weekday(ms, width = "short") {
+    return this._date(`weekday${width}`, { weekday: width }).format(ms);
+  }
+
+  date(ms) {
+    return this._date("date", { weekday: "short", day: "numeric", month: "short" }).format(ms);
+  }
+
+  /** Clock times of an interval, with weekdays when it crosses midnight. */
+  span(start, end, always = false) {
+    const same = this.dayStart(start) === this.dayStart(end);
+    const from = same && !always ? "" : `${this.weekday(start)} `;
+    return `${from}${this.time(start)} – ${same ? "" : `${this.weekday(end)} `}${this.time(end)}`;
+  }
+
   /** Calendar days covered by a half-open interval. */
   days(start, end, year = false) {
     const options = { day: "numeric", month: "short", ...(year ? { year: "numeric" } : {}) };
@@ -204,14 +304,22 @@ export class Formatter {
   }
 
   /** Wall-clock time to epoch. Out-of-range days and hours roll over like Date.UTC. */
-  epoch(year, month, day, hour = 0, minute = 0) {
+  epoch(year, month, day, hour = 0, minute = 0, from = -Infinity) {
     const wall = Date.UTC(year, month - 1, day, hour, minute);
     const offset = (ms) => {
       const p = this.parts(ms);
       return Date.UTC(p.year, p.month - 1, p.day, p.hour, p.minute, p.second) - Math.floor(ms / 1000) * 1000;
     };
-    const guess = wall - offset(wall);
-    return wall - offset(guess);
+    // Start with the earlier offset so a repeated hour resolves to its first occurrence.
+    const guess = wall - offset(wall - DAY);
+    const adjusted = wall - offset(guess);
+    // The first occurrence may precede the other handle during a clock rollback.
+    if (adjusted < from) {
+      const later = wall - offset(wall + DAY);
+      if (later >= from && later + offset(later) === wall) return later;
+    }
+    // A skipped midnight must advance into the new day, never back into yesterday.
+    return adjusted < guess && adjusted + offset(adjusted) !== wall ? guess : adjusted;
   }
 
   dayStart(ms, shift = 0) {
@@ -228,9 +336,9 @@ export class Formatter {
     return { date, time, "datetime-local": `${date}T${time}` }[type];
   }
 
-  parseDateTime(value) {
+  parseDateTime(value, from) {
     const m = /^(\d+)-(\d+)-(\d+)(?:T(\d+):(\d+))?/.exec(value || "");
-    return m ? this.epoch(+m[1], +m[2], +m[3], +(m[4] || 0), +(m[5] || 0)) : null;
+    return m ? this.epoch(+m[1], +m[2], +m[3], +(m[4] || 0), +(m[5] || 0), from) : null;
   }
 
   /** The occurrence of a wall-clock time at or after `from`. */
@@ -238,8 +346,9 @@ export class Formatter {
     const m = /^(\d+):(\d+)/.exec(value || "");
     if (!m) return null;
     const p = this.parts(from);
-    const at = (shift) => this.epoch(p.year, p.month, p.day + shift, +m[1], +m[2]);
-    return at(0) >= Math.floor(from / MINUTE) * MINUTE ? at(0) : at(1);
+    const earliest = Math.floor(from / MINUTE) * MINUTE;
+    const today = this.epoch(p.year, p.month, p.day, +m[1], +m[2], earliest);
+    return today >= earliest ? today : this.epoch(p.year, p.month, p.day + 1, +m[1], +m[2]);
   }
 }
 
@@ -276,31 +385,37 @@ export function timeMean(points, start, end) {
 export const lastValue = (points) => points.findLast(([, v]) => v !== null)?.[1] ?? null;
 export const hasData = (points) => points.some(([, v]) => v !== null);
 
-/** Local calendar days inside a range, clipped at both ends. */
-export function calendarDays(fmt, start, end) {
+/**
+ * Whole local days up to the end of a range, as [midnight, next midnight]. Days have 23 or 25 hours
+ * when clocks change. A partial first day is left out, while the last one can still be running.
+ */
+export function localDays(fmt, start, end) {
   const days = [];
-  for (let t = start; t < end; ) {
-    const next = Math.min(end, fmt.dayStart(t, 1));
-    days.push([t, next]);
+  for (let t = fmt.dayStart(start); t < end; ) {
+    const next = fmt.dayStart(t, 1);
+    if (t >= start || next >= end) days.push([t, next]);
     t = next;
   }
   return days;
 }
 
+/** The part of each day inside the loaded range, so coverage counts elapsed time only. */
+export const clipDays = (days, start, end) => days.map(([a, b]) => [Math.max(a, start), Math.min(b, end)]);
+
 /** Bucket means placed mid-bucket. Buckets with too little coverage become gaps. */
-const bucketMeans = (points, buckets, minimum) =>
+const bucketMeans = (points, buckets, enough, limit = Infinity) =>
   buckets.map(([start, end]) => {
-    const { mean, covered } = timeMean(points, start, end);
-    return [(start + end) / 2, covered >= minimum ? mean : null];
+    const { mean, covered } = timeMean(points, start, Math.min(end, limit));
+    return [(start + end) / 2, covered >= enough(end - start) ? mean : null];
   });
 
 /** A few evening hours would misrepresent a day, so a daily mean needs half of it. */
-export const dailyMeans = (points, days) => bucketMeans(points, days, DAY / 2);
+export const dailyMeans = (points, days, limit) => bucketMeans(points, days, (length) => length / 2, limit);
 
 export function hourlyMeans(points, start, end) {
   const buckets = [];
   for (let t = start; t < end; t += HOUR) buckets.push([t, Math.min(end, t + HOUR)]);
-  return bucketMeans(points, buckets, MINUTE);
+  return bucketMeans(points, buckets, () => MINUTE);
 }
 
 export function median(values) {
@@ -370,11 +485,35 @@ export function noFitReason(points, [start, end], config, fmt) {
   return null;
 }
 
+const sameWindow = (item, [start, end]) => item.start_ms === start && item.end_ms === end;
+export const windowAt = (windows, window) => (window && windows.find((w) => sameWindow(w, window))) || null;
+
+/**
+ * The refined fit of one room that get_series already returned for a detected window. Undefined
+ * means the backend has none, so the window needs fit_decay.
+ */
+export function knownFit(series, room, window, config, fmt) {
+  const detected = windowAt(series.windows, window);
+  const own = windowAt(room.windows, window);
+  const fit = detected ? detected.room_fits[room.id] : own;
+  if (!detected && !own) return undefined;
+  if (!fit) return { ok: false, reason: noFitReason(room.co2, window, config, fmt) || "No clean decay" };
+  return {
+    ...fit,
+    ok: true,
+    refined: true,
+    start_ms: window[0],
+    end_ms: window[1],
+    avg_wind_speed: (detected || own).avg_wind_speed,
+  };
+}
+
 /**
  * Fit one room. A quick fit holds the baseline at the outdoor level, which can fail
  * on a clean decay with a raised baseline, so retry once with a free baseline.
+ * Inspecting a skipped fall shows any decaying fit, however poor: the limits already rejected it.
  */
-export async function fitRoom(hass, config, room, window, refine, fmt) {
+export async function fitRoom(hass, config, room, window, refine, fmt, inspect = false) {
   const request = (free) =>
     callApi(hass, "fit_decay", config.entry_id, {
       room_id: room.id,
@@ -386,12 +525,15 @@ export async function fitRoom(hass, config, room, window, refine, fmt) {
       throw err;
     });
   const usable = (fit) =>
-    fit && fit.ach > 0 && fit.r_squared >= Math.min(USABLE_R2, config.min_r2);
-  const reason = noFitReason(room.co2, window, config, fmt);
+    fit && fit.ach > 0 && (inspect || fit.r_squared >= Math.min(USABLE_R2, config.min_r2));
+  const reason = inspect ? null : noFitReason(room.co2, window, config, fmt);
   if (reason) return { ok: false, reason };
-  let fit = await request(refine);
-  if (!usable(fit) && !refine) fit = await request(true);
-  return usable(fit) ? { ok: true, ...fit } : { ok: false, reason: "No clean decay" };
+  let refined = refine;
+  let fit = await request(refined);
+  if (!usable(fit) && !refined) fit = await request((refined = true));
+  return usable(fit)
+    ? { ...fit, ok: true, refined, start_ms: window[0], end_ms: window[1] }
+    : { ok: false, reason: "No clean decay" };
 }
 
 /** Medians across the rooms that produced a valid fit. */
@@ -405,6 +547,96 @@ export function summarizeFits(fits, volume) {
     r2: median(good.map((fit) => fit.r_squared)),
     wattsPerKelvin: heatLoss(ach, volume),
   };
+}
+
+/* ---------- Why a fall was not counted ---------- */
+
+export const REASONS = {
+  small_drop: "Small drop",
+  too_short: "Too short",
+  poor_fit: "Poor fit",
+  rate_out_of_range: "Rate out of range",
+  occupied: "Occupied",
+  window_open: "Window open",
+  sensor_missing: "Sensor missing",
+  gap: "Sensor gap",
+  no_data: "No readings",
+};
+export const reasonName = (code) => REASONS[code] || "Not detected";
+
+/** Smaller changes are sensor noise. The backend uses the same threshold for the day's reason. */
+export const isFall = (candidate, config) =>
+  Boolean(candidate) && candidate.drop_ppm >= Math.min(30, config.min_drop_ppm);
+
+/** A measured value just below a limit must never round up to the limit itself. */
+const below = (fmt, value, digits) => fmt.num(Math.floor(value * 10 ** digits + 1e-6) / 10 ** digits, digits);
+const short = (fmt, value) => fmt.num(value, value % 1 ? 1 : 0);
+
+/** One sentence with the measured value and the configured limit it missed. */
+export function skipText(reason, candidate, config, fmt, coverage) {
+  const hours = `${short(fmt, config.min_duration_hours)} h`;
+  const drop = `${fmt.num(config.min_drop_ppm)} ppm`;
+  const fall = isFall(candidate, config) ? candidate : null;
+  const fell = fall && `CO₂ fell ${fmt.num(Math.floor(fall.drop_ppm))} ppm`;
+  const when = fall && fmt.span(fall.start_ms, fall.end_ms);
+  const lasted = fall && `${below(fmt, fall.duration_hours, 1)} h`;
+  switch (reason) {
+    case "no_data":
+      return `Readings cover ${fmt.num(Math.floor(coverage ?? 0))}% of this day. At least 50% is needed.`;
+    case "too_short":
+      if (!fall) break;
+      return fall.ended_by === "end"
+        ? `${fell} in ${lasted} so far. Detection needs ${hours}.`
+        : `${fell} in ${lasted}, then rose again. Detection needs ${hours}.`;
+    case "poor_fit":
+      return `${fell || "CO₂ fell"}${when ? `, ${when}` : ""}, but not along a decay curve${
+        isNum(fall?.r_squared) ? ` (R² ${below(fmt, fall.r_squared, 2)})` : ""
+      }. Detection needs R² ${fmt.num(config.min_r2, 2)}.`;
+    case "rate_out_of_range":
+      return `The fitted rate${
+        isNum(fall?.ach) ? ` of ${fmt.num(fall.ach, fall.ach < 0.1 ? 3 : 2)} ACH` : ""
+      } is implausible. Detection accepts ${fmt.num(0.05, 2)} to 10 ACH.`;
+    case "occupied":
+      return fall
+        ? `${fell}, ${when}, but a room was occupied. Detection needs ${hours} without people.`
+        : `The rooms were never empty for ${hours}.`;
+    case "window_open":
+      return fall
+        ? `${fell}, ${when}, but a window or door was open. Detection needs ${hours} with them closed.`
+        : `Windows and doors were never closed for ${hours} while the rooms were empty.`;
+    case "sensor_missing":
+      return "An occupancy or opening sensor had no usable history, so the rooms could not be confirmed as empty and closed.";
+    case "gap":
+      return `${fell ? `${fell} in ${lasted}, then the readings stopped` : "Readings stopped during the fall"}. Detection needs ${hours} without a gap.`;
+    case "small_drop":
+      if (fall) return `${fell}, ${when}. Detection needs ${drop}.`;
+      return `CO₂ hardly fell. Detection needs ${drop}.`;
+  }
+  return `No fall met the limits: ${drop} over ${hours} with R² ${fmt.num(config.min_r2, 2)}.`;
+}
+
+/** Say what makes a fitted baseline doubtful, and what the rate is without that freedom. */
+export function baselineDoubt(fit, fmt) {
+  if (!fit?.baseline_unstable) return null;
+  const drift = fit.baseline_drift_ppm;
+  const cause = fit.baseline_hit_bound
+    ? `The fitted baseline stopped at its limit of ${fmt.num(fit.fitted_baseline_ppm)} ppm.`
+    : Math.abs(drift) > 80
+      ? `The fitted baseline is ${fmt.num(Math.abs(drift))} ppm ${drift > 0 ? "above" : "below"} the outdoor level.`
+      : "The outdoor level fits almost as well as the fitted baseline.";
+  return isNum(fit.fixed_outdoor_ach)
+    ? `${cause} With the baseline held at the outdoor level the rate is ${fmt.num(fit.fixed_outdoor_ach, 2)} instead of ${fmt.num(fit.ach, 2)} ACH.`
+    : cause;
+}
+
+/** How old the last decay is. A few days without one is normal, a week is worth a look. */
+export function decayAge(end, now, fmt) {
+  if (!isNum(end)) return { tier: "stale", text: null };
+  // Count calendar days at noon, so a 23- or 25-hour day still counts as one.
+  const noon = (ms) => fmt.dayStart(ms) + DAY / 2;
+  const days = Math.max(0, Math.round((noon(now) - noon(end)) / DAY));
+  const tier = days <= 2 ? "fresh" : days < 7 ? "aging" : "stale";
+  return { tier, text: days === 0 ? "Last decay today" : days === 1 ? "Last decay yesterday" : `Last decay ${fmt.num(days)} days ago` };
 }
 
 /** A 24-hour view around a window, kept inside the loaded period. */

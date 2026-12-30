@@ -117,7 +117,8 @@ def test_cache_full_days_and_expiry(meteo, hass):
         asyncio.run(fetch(hass, START - DAY * days, START + HOUR))
     assert len(hass.data[DOMAIN]["open_meteo"]) == 32
     asyncio.run(fetch(hass, START, START + HOUR))
-    assert meteo.session.get.call_count == 36
+    # The narrow entry was evicted but several wider ranges still cover it.
+    assert meteo.session.get.call_count == 35
 
 
 @pytest.mark.parametrize(
@@ -146,3 +147,35 @@ def test_failure_is_private_and_retries(meteo, hass, failure, caplog):
     meteo.client.monotonic.return_value += 60
     asyncio.run(meteo.client.async_fetch(hass, START, START + HOUR))
     assert meteo.session.get.call_count == 2
+
+
+def test_covering_range_and_stale_cache_logging(meteo, hass, caplog):
+    caplog.set_level(logging.INFO, logger=meteo.client.__name__)
+    meteo.response.json.return_value = {
+        "hourly": {
+            "time": ["2025-12-31T23:00", "2026-01-01T00:00", "2026-01-01T01:00"],
+            "carbon_dioxide": [415, 430, 435],
+        }
+    }
+
+    def fetch(left=START):
+        return asyncio.run(meteo.client.async_fetch(hass, left, START + HOUR))
+
+    assert len(fetch(START - 4 * DAY)) == 3
+    assert fetch() == [(START, 430), (START + HOUR, 435)]
+    meteo.session.get.assert_called_once()
+    meteo.client.monotonic.return_value += 3601
+    meteo.session.get.side_effect = OSError("private request URL")
+    assert fetch() == [(START, 430), (START + HOUR, 435)]
+    meteo.client.monotonic.return_value += 61
+    assert len(fetch()) == 2
+    assert len([r for r in caplog.records if r.levelno == logging.WARNING]) == 1
+    assert "private request URL" not in caplog.text
+    meteo.client.monotonic.return_value = 100 + 24 * 3600 + 1
+    assert fetch() == []
+    meteo.client.monotonic.return_value += 61
+    meteo.session.get.side_effect = None
+    assert len(fetch()) == 2
+    assert len(fetch()) == 2
+    assert len([r for r in caplog.records if r.levelno == logging.INFO]) == 1
+    assert not hass.data[DOMAIN].get("open_meteo_unavailable")

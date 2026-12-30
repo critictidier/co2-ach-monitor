@@ -40,6 +40,7 @@ def settings(entry):
         config["outdoor_co2_mode"] = "sensor"
     if config["outdoor_co2_mode"] != "sensor":
         config["outdoor_co2_entity"] = None
+    config["averaging_days"] = int(config["averaging_days"])
     return config
 
 

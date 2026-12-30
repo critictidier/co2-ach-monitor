@@ -40,6 +40,7 @@ class Recorder:
     def __init__(self):
         self.rows = {}
         self.hourly = {}
+        self.short_term = {}
         self.style = "compressed"
         self.history = Mock(side_effect=self._history)
         self.statistics = Mock(side_effect=self._statistics)
@@ -80,7 +81,10 @@ class Recorder:
         return result
 
     def _statistics(self, hass, start, end, ids, period, units, types):
-        assert (period, types) == ("hour", {"mean"})
+        assert types == {"mean"}
+        if period == "5minute":
+            return self.short_term
+        assert period == "hour"
         return {
             key: [row for row in self.hourly[key] if start.timestamp() <= row["start"]]
             for key in ids
@@ -107,6 +111,8 @@ def app(monkeypatch):
     def stub(path, **attributes):
         monkeypatch.setitem(sys.modules, path, SimpleNamespace(**attributes))
 
+    stub("sqlalchemy.exc", SQLAlchemyError=type("SQLAlchemyError", (Exception,), {}))
+    stub(f"custom_components.{DOMAIN}.repairs", check_sources=Mock())
     db = Recorder()
     executor = SimpleNamespace(async_add_executor_job=AsyncMock(side_effect=execute))
     stub(
@@ -167,6 +173,8 @@ def app(monkeypatch):
     module.monotonic = Mock(return_value=1000)
     units = {WIND: "km/h", INDOOR: "°F"}
     hass = SimpleNamespace(
+        is_running=False,
+        async_create_task=asyncio.create_task,
         data={},
         states=SimpleNamespace(
             get=lambda key: (
@@ -245,7 +253,7 @@ def test_live_window_answers_without_queries(app):
         assert app.request("get_series", start + shift, end + shift) is app.coordinator.data
     assert app.db.queries == queries
     assert app.hass.async_add_executor_job.await_count == analyses
-    # Neither a moved edge nor subperiods can be answered from the scheduled result.
+    # A moved edge beyond the refresh cadence needs a new query.
     assert app.request("get_series", start, end + 16 * MINUTE) is not app.coordinator.data
     assert app.request("get_series", start - 16 * MINUTE, end) is not app.coordinator.data
     assert "subperiod_baselines" in app.request("get_series", start, end, subperiods=[])
@@ -325,7 +333,7 @@ def test_subperiods_follow_the_live_edge(app):
         periods()[1]["end_ms"],
     ]
     app.request("get_series", start, end, subperiods=periods()[:1])
-    assert app.db.queries > queries
+    assert app.db.queries == queries
     # A cached answer must not hide an invalid request.
     bad = [{**periods()[0], "start_ms": periods()[0]["start_ms"] - 1}, periods()[1]]
     assert app.request("get_series", start, end, subperiods=bad)[0] == "invalid_input"
@@ -724,3 +732,199 @@ def test_no_model_request_unless_selected(app):
     app.request("get_series", NOW - 5 * HOUR, NOW)
     app.fetch.assert_not_called()
     assert app.module._read_history(app.hass, app.coordinator.config, *week())[1] != inf
+
+
+def test_average_only_skips_gates_detection_and_reuses_single_room(app, monkeypatch):
+    from custom_components.co2_ach_monitor import analysis
+
+    app.entry.data["rooms"][0]["window_entity"] = WINDOW
+    app.db.rows[CO2] = decay_rows(NOW - 5 * HOUR, 300)
+    app.db.rows[WINDOW] = [(NOW - 10 * HOUR, "off", None)]
+    with monkeypatch.context() as context:
+        context.setattr(analysis, "detect_decay_windows", Mock(side_effect=AssertionError))
+        context.setattr(analysis, "_synchronized", Mock(side_effect=AssertionError))
+        data = app.request("get_series", NOW - 5 * HOUR, NOW, include_decay=False)
+    assert app.db.history.call_args.kwargs["entity_ids"] == [CO2]
+    assert data["windows"] == [] and data["decay_ach"] is None
+    assert data["weighted_co2"] is data["rooms"][0]["co2"]
+    assert data["daily_status"] and data["average"]["ach"] is not None
+    app.refresh()
+    queries = app.db.queries
+    assert app.request("get_series", include_decay=False)["windows"] == []
+    assert app.request("get_series")["windows"]
+    assert app.db.queries == queries
+
+
+def test_five_minute_interior_and_raw_endpoint_units(app):
+    start = NOW.replace(minute=2, second=0, microsecond=0) - 3 * HOUR
+    end = start + 15 * MINUTE
+    outside = "sensor.weather"
+    app.entry.data.update(indoor_temp_entity=INDOOR, outdoor_temp_entity=outside)
+    app.units[outside] = "°C"
+    app.db.rows = {
+        CO2: [(start, "900", "ppm")],
+        INDOOR: [
+            (start - MINUTE, "68", "°F"),
+            # Rounds to the same millisecond as the first full statistics bucket.
+            (start + 3 * MINUTE - timedelta(microseconds=100), "59", "°F"),
+            (start + 8 * MINUTE, "50", "°F"),
+            (start + 14 * MINUTE, "41", "°F"),
+        ],
+        outside: [(start - HOUR, "8", "°C")],
+    }
+    app.db.short_term[INDOOR] = [
+        {"start": (start + delta * MINUTE).timestamp(), "mean": temp}
+        for delta, temp in ((-2, 999), (3, 18), (8, 16), (13, 999))
+    ]
+    result = app.request("get_series", start, end)
+    assert [v for _, v in result["indoor_temp"]] == [20, 18, 16, 10, 5]
+    assert result["heat_loss"]["delta_t_k"] == pytest.approx(
+        (20 * 3 + 18 * 5 + 16 * 5 + 10 + 5) / 15 - 8
+    )
+    assert app.db.statistics.call_args.args[1:5] == (
+        start + 3 * MINUTE,
+        start + 13 * MINUTE,
+        {INDOOR, outside},
+        "5minute",
+    )
+    first, head, tail = app.db.history.call_args_list
+    assert first.kwargs["entity_ids"] == [CO2, outside]
+    assert head.args[1:3] == (start, start + 3 * MINUTE)
+    assert tail.args[1:3] == (start + 13 * MINUTE, end + timedelta(milliseconds=1))
+    app.db.history.reset_mock()
+    app.db.statistics.reset_mock()
+    app.request("fit_decay", start, end)
+    assert app.db.history.call_args.kwargs["entity_ids"] == [CO2]
+    app.db.statistics.assert_not_called()
+
+
+def test_five_minute_stats_do_not_fill_missing_intervals(app):
+    start = NOW.replace(minute=0, second=0, microsecond=0) - HOUR
+    app.entry.data["indoor_temp_entity"] = INDOOR
+    app.db.short_term[INDOOR] = [{"start": start + i * MINUTE, "mean": 20} for i in (0, 10)]
+    events, _ = app.module._read_history(
+        app.hass, app.coordinator.config, start, start + 15 * MINUTE
+    )
+    assert events[INDOOR] == [(0, 20), (5 / 60, None), (10 / 60, 20)]
+    assert all(INDOOR not in call.kwargs["entity_ids"] for call in app.db.history.call_args_list)
+
+
+def test_days_and_subperiods_reuse_live_analysis(app):
+    start, _end = week()
+    app.entry.options["outdoor_co2_entity"] = "sensor.sample_outdoor"
+    app.db.rows["sensor.sample_outdoor"] = [(start, "430", "ppm"), (start + HOUR, "450", "ppm")]
+    app.db.rows[CO2] = decay_rows(start, 240)
+    app.refresh()
+    queries = app.db.queries
+    jobs = app.hass.async_add_executor_job.await_count
+    left = round(start.timestamp() * 1000)
+    days = [{"start_ms": left, "end_ms": left + 24 * 3600000}]
+    periods = [{"start_ms": left, "end_ms": left + 2 * 3600000}]
+    result = app.request("get_series", days=days, subperiods=periods)
+    assert result["daily_status"][0]["window"] == result["windows"][-1]
+    assert result["subperiod_baselines"][0]["baseline_ppm"] == 440
+    assert app.db.queries == queries
+    assert app.hass.async_add_executor_job.await_count == jobs
+    assert "subperiod_baselines" not in app.coordinator.data
+    assert len(app.coordinator.data["daily_status"]) >= 7
+    assert (
+        app.request("get_series", days=[{"start_ms": left, "end_ms": left}])[0] == "invalid_input"
+    )
+    with pytest.raises(vol.Invalid):
+        app.request("get_series", days=days * 401)
+    with pytest.raises(vol.Invalid):
+        app.request("get_series", include_decay="yes")
+
+
+def test_concurrent_fits_share_one_read_and_survive_cancellation(app):
+    start = NOW - 9 * HOUR
+    app.entry.data["rooms"].append({**ROOM, "id": "room2", "co2_entity": OFFICE})
+    app.db.rows[CO2] = app.db.rows[OFFICE] = decay_rows(start, 300)
+    entered, release = asyncio.Event(), asyncio.Event()
+
+    async def blocked(func, *args):
+        entered.set()
+        await release.wait()
+        return func(*args)
+
+    async def parallel():
+        app.executor.async_add_executor_job.side_effect = blocked
+        tasks = [
+            asyncio.create_task(
+                app.coordinator.async_analyze(start, start + 4 * HOUR, fit={"room_id": r})
+            )
+            for r in ("room1", "room2", "building", "room1")
+        ]
+        await entered.wait()
+        tasks[0].cancel()
+        release.set()
+        results = await asyncio.gather(*tasks, return_exceptions=True)
+        assert isinstance(results[0], asyncio.CancelledError)
+        assert all(result["ach"] > 0 for result in results[1:])
+        assert not app.coordinator._reads
+
+    asyncio.run(parallel())
+    app.db.history.assert_called_once()
+
+
+def test_refresh_preserves_cache_until_success(app):
+    app.refresh()
+    previous = app.coordinator.data
+    entered, release = asyncio.Event(), asyncio.Event()
+
+    async def blocked(func, *args):
+        entered.set()
+        await release.wait()
+        return func(*args)
+
+    async def refresh():
+        app.executor.async_add_executor_job.side_effect = blocked
+        pending = asyncio.create_task(app.coordinator.async_refresh())
+        await entered.wait()
+        assert await app.coordinator.async_analyze() is previous
+        release.set()
+        await pending
+        assert await app.coordinator.async_analyze() is app.coordinator.data is not previous
+
+    asyncio.run(refresh())
+
+
+@pytest.mark.parametrize(
+    "failure", [KeyError, RuntimeError, TimeoutError, OSError, ValueError, OverflowError, None]
+)
+def test_recorder_failures_are_retryable_and_preserve_last_cache(app, failure):
+    app.refresh()
+    previous = app.coordinator.data
+    app.executor.async_add_executor_job.side_effect = (failure or app.module.SQLAlchemyError)(
+        "unavailable"
+    )
+    with pytest.raises(app.module.UpdateFailed):
+        app.refresh()
+    assert not app.coordinator._reads
+    assert app.request("get_series") is previous
+
+
+def test_dense_cached_outdoor_subperiods_keep_raw_means_and_outages(app):
+    start, _ = week()
+    sensor = "sensor.sample_outdoor"
+    app.entry.options["outdoor_co2_entity"] = sensor
+    app.db.rows[sensor] = [
+        (start + i * MINUTE, "unavailable" if 100 <= i < 120 else str(420 + i % 17), "ppm")
+        for i in range(2000)
+    ]
+    app.refresh()
+    jobs = app.hass.async_add_executor_job.await_count
+    queries = app.db.queries
+    origin = round(start.timestamp() * 1000)
+    bounds = [(95, 114), (103, 122), (124, 188), (0, 2880)]
+    periods = [{"start_ms": origin + a * 60000, "end_ms": origin + b * 60000} for a, b in bounds]
+    result = app.request("get_series", subperiods=periods)
+    assert app.hass.async_add_executor_job.await_count == jobs
+    assert app.db.queries == queries
+    assert len(result["outdoor_co2"]) < len(app.db.rows[sensor])
+    first, second, third, last = result["subperiod_baselines"]
+    assert first["baseline_ppm"] == pytest.approx(sum(420 + i % 17 for i in range(95, 100)) / 5)
+    assert first["outdoor_coverage_pct"] == pytest.approx(500 / 19)
+    assert second["baseline_source"] == "fallback"
+    assert third["baseline_ppm"] == pytest.approx(sum(420 + i % 17 for i in range(124, 188)) / 64)
+    assert last["outdoor_coverage_pct"] == pytest.approx(100 * (2880 - 20) / 2880)

@@ -7,20 +7,26 @@ import {
   MINUTE,
   PANEL_URL,
   SETTINGS_URL,
-  calendarDays,
+  WidthTracker,
   callApi,
+  clipDays,
   dailyMeans,
+  decayAge,
   errorText,
   esc,
-  fitRoom,
+  getConfig,
   getSeries,
   heatLoss,
   isNum,
+  knownFit,
+  localDays,
   measuredDelta,
   morph,
   navigate,
   quality,
+  reasonName,
   roomColor,
+  skipText,
   summarizeFits,
   viewAround,
 } from "./helpers.js";
@@ -32,23 +38,12 @@ const EDITOR = "co2-ach-card-editor";
 const LAYOUTS = ["compact", "expanded"];
 const MODES = ["decay", "average"];
 const RELOAD_MS = 15 * MINUTE; // The integration refreshes at the same interval.
-const CACHE_MS = 15_000;
-const cardRequests = new WeakMap();
 
-/** Share in-flight and recently completed reads within one HA connection. */
-function sharedRead(hass, key, forceRefresh, read) {
-  const connection = hass.connection || hass.callWS;
-  if (!cardRequests.has(connection)) cardRequests.set(connection, new Map());
-  const cache = cardRequests.get(connection);
-  const id = JSON.stringify([hass.user?.id, ...key]);
-  if (!forceRefresh && cache.has(id)) return cache.get(id);
-  const request = read();
-  cache.set(id, request);
-  const clear = () => {
-    if (cache.get(id) === request) cache.delete(id);
-  };
-  request.then(() => setTimeout(clear, CACHE_MS), clear);
-  return request;
+function panelUrl(config, week = false) {
+  const query = new URLSearchParams();
+  if (week) query.set("range", "7d");
+  if (config?.entries?.length > 1) query.set("entry_id", config.entry_id);
+  return query.size ? `${PANEL_URL}?${query}` : PANEL_URL;
 }
 
 class Co2AchCard extends HTMLElement {
@@ -65,10 +60,7 @@ class Co2AchCard extends HTMLElement {
     this.attachShadow({ mode: "open" }).innerHTML = `<style>${cardStyles}</style><ha-card></ha-card>`;
     this._card = this.shadowRoot.querySelector("ha-card");
     this._card.addEventListener("click", (event) => this._onClick(event));
-    this._resize = new ResizeObserver(([entry]) => {
-      const width = Math.round(entry.contentRect.width);
-      if (width === this._width) return;
-      this._width = width;
+    this._widths = new WidthTracker(() => {
       this._paintFrame ??= requestAnimationFrame(() => {
         this._paintFrame = null;
         this._paint();
@@ -77,13 +69,12 @@ class Co2AchCard extends HTMLElement {
   }
 
   connectedCallback() {
-    this._resize.observe(this);
     this._load();
     this._render();
   }
 
   disconnectedCallback() {
-    this._resize.disconnect();
+    this._widths.disconnect();
     cancelAnimationFrame(this._paintFrame);
     this._paintFrame = null;
   }
@@ -111,13 +102,21 @@ class Co2AchCard extends HTMLElement {
   set hass(hass) {
     const previous = this._hass;
     this._hass = hass;
-    this.toggleAttribute("data-dark", Boolean(hass?.themes?.darkMode));
+    const dark = Boolean(hass?.themes?.darkMode);
+    if (dark !== this._dark) this.toggleAttribute("data-dark", (this._dark = dark));
+    const previousZone = this._fmt?.timeZone;
     if (!previous || previous.locale !== hass.locale || previous.config?.time_zone !== hass.config?.time_zone) {
       this._fmt = new Formatter(hass);
       this._render();
     }
-    if (previous?.connected === false && hass.connected) this._loadedAt = 0;
-    this._load();
+    const moved = previous && previousZone !== this._fmt.timeZone; // Midnight is somewhere else now.
+    if (moved || (previous?.connected === false && hass.connected)) this._loadedAt = 0;
+    // Home Assistant sets this property on every state change, so skip the call while data is fresh.
+    if (!this._fresh()) this._load();
+  }
+
+  _fresh() {
+    return Date.now() - (this._loadedAt || 0) < RELOAD_MS;
   }
 
   getCardSize() {
@@ -134,10 +133,7 @@ class Co2AchCard extends HTMLElement {
 
   async _load(forceRefresh = false) {
     if (!this._hass || !this._config || !this.isConnected || this._loading) return;
-    if (!forceRefresh && Date.now() - (this._loadedAt || 0) < RELOAD_MS) {
-      if (this._data?.fits === null && this._displayMode === "decay") this._loadFits();
-      return;
-    }
+    if (!forceRefresh && this._fresh()) return;
     const token = (this._token = (this._token || 0) + 1);
     const current = () => token === this._token;
     this._loading = true;
@@ -146,10 +142,7 @@ class Co2AchCard extends HTMLElement {
     try {
       const entry = this._config.entry_id;
       // Use the same exact time range even when cards mount a few milliseconds apart.
-      const { config, end } = await sharedRead(this._hass, ["config", entry], forceRefresh, async () => ({
-        config: await callApi(this._hass, "get_config", entry),
-        end: Date.now(),
-      }));
+      const { config, end } = await getConfig(this._hass, entry, forceRefresh);
       if (!current()) return;
       if (!config.rooms.length) {
         this._data = { config };
@@ -157,19 +150,19 @@ class Co2AchCard extends HTMLElement {
         return;
       }
       const start = end - config.averaging_days * DAY;
-      const raw = await sharedRead(
-        this._hass,
-        ["series", config.entry_id, start, end, config.averaging_days],
-        forceRefresh,
-        () => getSeries(this._hass, config.entry_id, start, end, undefined, forceRefresh)
-      );
+      const fmt = this._fmt;
+      const days = clipDays(localDays(fmt, start, end), start, end);
+      const raw = await getSeries(this._hass, config.entry_id, start, end, { days, forceRefresh });
       if (!current()) return;
       const series = { ...raw, rooms: raw.rooms.map((room, i) => ({ ...room, color: roomColor(room, i) })) };
       const latest = series.windows.at(-1);
       const window = latest ? [latest.start_ms, latest.end_ms] : null;
-      this._data = { config, series, window, fits: window ? null : [], start, end };
+      const fits = window ? series.rooms.map((room) => knownFit(series, room, window, config, fmt)) : [];
+      this._data = {
+        config, series, latest, window, fits,
+        start: Date.parse(series.start_iso), end: Date.parse(series.end_iso),
+      };
       this._error = null;
-      this._loadFits();
     } catch (err) {
       if (!current()) return;
       if (err?.code === "unauthorized") this._data = null;
@@ -183,31 +176,12 @@ class Co2AchCard extends HTMLElement {
     }
   }
 
-  async _loadFits() {
-    const data = this._data;
-    if (!data?.window || data.fits || data.fitting || this._error || this._displayMode !== "decay") return;
-    data.fitting = true;
-    try {
-      data.fits = await Promise.all(
-        data.series.rooms.map((room) => fitRoom(this._hass, data.config, room, data.window, true, this._fmt))
-      );
-    } catch (err) {
-      if (data !== this._data) return;
-      if (err?.code === "unauthorized") this._data = null;
-      this._error = errorText(err);
-    } finally {
-      data.fitting = false;
-      if (data === this._data || !this._data) this._render();
-    }
-  }
-
   _onClick(event) {
     const target = event.target.closest("[data-act]");
     if (!target) return;
     const { act, id } = target.dataset;
     if (act === "mode") {
       this._mode = id;
-      this._loadFits();
     } else if (act === "retry") {
       this._load(true);
     } else if (act === "open") {
@@ -235,9 +209,8 @@ class Co2AchCard extends HTMLElement {
     const data = this._data;
     const expanded = this._config.layout === "expanded";
     const mode = this._displayMode;
-    if (!data?.series || (mode === "decay" && !data.fits)) return { expanded, mode, config: data?.config };
-    const { config, series } = data;
-    const fits = data.fits || [];
+    if (!data?.series) return { expanded, mode, config: data?.config };
+    const { config, series, fits } = data;
     const volume = series.total_volume_m3;
     const sum = summarizeFits(fits, volume);
     const lead = series.rooms.findIndex((_, i) => fits[i]?.ok);
@@ -266,9 +239,9 @@ class Co2AchCard extends HTMLElement {
     const several = (config?.entries?.length || 0) > 1;
     const title = this._config.title || (several ? config.name : "CO2 ACH Monitor");
     const head = (sub, badge = "") =>
-      `<div class="head"><span class="round">${icon("molecule-co2")}</span><div><b>${esc(title)}</b><span class="sec">${sub}</span></div>${badge}</div>`;
+      `<div class="head"><span class="round">${icon("molecule-co2")}</span><div><b>${esc(title)}</b><span class="sec sub">${sub}</span></div>${badge}</div>`;
     const link = (href, text) =>
-      `<div class="foot" data-key="foot"><a class="btn text" data-act="open" href="${href}">${text}</a></div>`;
+      `<div class="foot" data-key="foot"><a class="btn text" data-act="open" href="${esc(href)}">${text}</a></div>`;
     const failure = this._error
       ? `<div class="alert" role="alert" data-key="error">${icon("alert-circle-outline")}<span>${esc(this._error)}</span><button class="btn text sm" data-act="retry">Retry</button></div>`
       : "";
@@ -288,11 +261,14 @@ class Co2AchCard extends HTMLElement {
         sub = m.end - m.start >= 14 * DAY ? `${period}, daily mean` : period;
         if (isNum(average.production_ach_low) && isNum(average.production_ach_high))
           badge = `<span class="badge" title="Range for ${fmt.num(config.daily_co2_low_liters)} to ${fmt.num(config.daily_co2_high_liters)} L/day">${fmt.num(average.production_ach_low, 2)} – ${fmt.num(average.production_ach_high, 2)} ACH</span>`;
-      } else if (sum.count) {
-        const q = quality(sum.r2);
-        sub = m.expanded ? `Decay window, ${esc(fmt.days(...m.window))}` : `Fitted baseline ${fmt.num(sum.baseline)} ppm`;
-        badge = `<span class="badge q ${q.cls}" title="${q.text}">${icon(q.icon)}R² ${fmt.num(sum.r2, 3)}</span>`;
-      } else sub = `No decay window in the last ${fmt.num(days)} days`;
+      } else {
+        const { tier, text } = decayAge(m.latest?.end_ms, Date.now(), fmt);
+        sub = `<span class="age" data-tier="${tier}">${text || `No decay in the last ${days === 1 ? "day" : `${fmt.num(days)} days`}`}</span>`;
+        if (sum.count) {
+          const q = quality(sum.r2);
+          badge = `<span class="badge q ${q.cls}" title="${q.text}">${icon(q.icon)}R² ${fmt.num(sum.r2, 3)}</span>`;
+        }
+      }
     }
     const metric = (label, value, digits, unit, extra = "", tip = "") =>
       `<div${tip ? ` title="${tip}"` : ""}><span class="sec">${label}</span><b>${fmt.num(value, digits)}</b><small>${unit}</small>${extra ? `<span class="sec">${extra}</span>` : ""}</div>`;
@@ -305,11 +281,42 @@ class Co2AchCard extends HTMLElement {
           (id) => `<button data-act="mode" data-id="${id}" aria-pressed="${m.mode === id}">${id === "decay" ? "Decay" : "Average"}</button>`
         ).join("")}</div></div>`
       : "";
-    return `${head(sub, badge)}${failure}${modes}${metrics}${this._chartArea(m)}${link(PANEL_URL, "Open full analysis")}`;
+    const recent = series && m.mode === "decay" ? this._staleReason(m) : "";
+    const strip = series && m.mode === "decay" ? this._days(m) : "";
+    return `${head(sub, badge)}${failure}${modes}${metrics}${recent}${this._chartArea(m)}${strip}${link(panelUrl(config), "Open full analysis")}`;
+  }
+
+  /** After a week without a decay the card says what stopped the latest one. */
+  _staleReason(m) {
+    const { series, config, latest } = m;
+    if (decayAge(latest?.end_ms, Date.now(), this._fmt).tier !== "stale") return "";
+    const row = series.daily_status.findLast((day) => day.reason);
+    if (!row) return "";
+    const text = skipText(row.reason, row.candidate, config, this._fmt, row.coverage_pct);
+    return `<p class="why sec" data-key="why"><b>${reasonName(row.reason)}, ${esc(this._fmt.weekday(row.start_ms))}.</b> ${esc(text)}</p>`;
+  }
+
+  /** One mark per recent day, as in the panel. The whole strip opens its 7-day view. */
+  _days(m) {
+    const fmt = this._fmt;
+    const rows = m.series.daily_status.slice(-7);
+    const found = rows.filter((row) => row.window).length;
+    const days = rows.length === 1 ? "1 day" : `${fmt.num(rows.length)} days`;
+    const label = `A decay on ${fmt.num(found)} of the last ${days}. Open the 7-day view.`;
+    return `<a class="days" data-key="days" data-act="open" href="${esc(panelUrl(m.config, true))}" aria-label="${label}"><span>Decay on ${fmt.num(found)} of ${days}</span><span class="dots">${rows
+      .map((row) => `<span><i class="g ${row.status}"></i><small>${esc(fmt.weekday(row.start_ms, "narrow"))}</small></span>`)
+      .join("")}</span></a>`;
+  }
+
+  _caption(m, room = "") {
+    const fmt = this._fmt;
+    // The caption shows the median room, which a minority of doubtful fits does not move much.
+    const good = m.fits.filter((fit) => fit?.ok);
+    const unsure = good.filter((fit) => fit.baseline_unstable).length * 2 >= good.length ? ", uncertain" : "";
+    return `<div class="cap sec" data-key="cap"><span>${esc(room + fmt.span(...m.window, true))}</span><span>Baseline ${fmt.num(m.sum.baseline)} ppm${unsure}</span></div>`;
   }
 
   _chartArea(m) {
-    const fmt = this._fmt;
     const height = m.expanded ? 200 : 72;
     if (!m.series)
       return this._error
@@ -320,10 +327,10 @@ class Co2AchCard extends HTMLElement {
       const legend = rooms
         .map((room) => `<span class="lg"><i style="background:${room.color}"></i>${esc(room.name)}</span>`)
         .join("");
-      return `<div class="legend" data-key="legend">${legend}</div><div class="chart" id="chart" data-host data-key="chart" style="height:${height}px"></div>`;
+      return `<div class="legend" data-key="legend">${legend}</div><div class="chart" id="chart" data-host data-key="chart" style="height:${height}px"></div>${m.mode === "decay" && m.lead ? this._caption(m) : ""}`;
     }
     if (!m.lead) return "";
-    return `<div class="chart spark" id="chart" data-host data-key="spark" style="height:${height}px"></div><div class="cap sec" data-key="cap"><span>${esc(m.lead.room.name)}, ${esc(fmt.time(m.window[0]))}</span><span>${esc(fmt.time(m.window[1]))}</span></div>`;
+    return `<div class="chart spark" id="chart" data-host data-key="spark" style="height:${height}px"></div>${this._caption(m, `${m.lead.room.name}, `)}`;
   }
 
   /** Decay mode shows the rooms that were fitted, or every room when there is no decay. */
@@ -336,11 +343,13 @@ class Co2AchCard extends HTMLElement {
     if (!host) return;
     m ??= this._model();
     const fmt = this._fmt;
+    const width = this._widths.of(host);
     const series = (rooms) => rooms.map(({ id, name, color, co2 }) => ({ id, name, color, points: co2 }));
     const curve = m.lead ? fitCurve(m.lead.fit) : null;
     if (!m.expanded) {
       drawChart(host, {
         fmt,
+        width,
         spark: true,
         height: 72,
         range: m.window,
@@ -357,14 +366,15 @@ class Co2AchCard extends HTMLElement {
     let rooms = this._expandedRooms(m);
     if (daily) {
       if (this._data.dailyZone !== fmt.timeZone) {
-        const days = calendarDays(fmt, ...whole);
-        this._data.dailyRooms = rooms.map((room) => ({ ...room, co2: dailyMeans(room.co2, days) }));
+        const days = localDays(fmt, ...whole);
+        this._data.dailyRooms = rooms.map((room) => ({ ...room, co2: dailyMeans(room.co2, days, m.end) }));
         this._data.dailyZone = fmt.timeZone;
       }
       rooms = this._data.dailyRooms;
     }
     drawChart(host, {
       fmt,
+      width,
       height: 200,
       ticks: 4,
       range: isDecay ? (m.window ? viewAround(m.window, whole) : [Math.max(m.start, m.end - DAY), m.end]) : whole,

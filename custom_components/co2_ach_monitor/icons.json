@@ -1,0 +1,35 @@
+{
+  "entity": {
+    "sensor": {
+      "decay_ach": {
+        "default": "mdi:chart-bell-curve-cumulative"
+      },
+      "average_ach": {
+        "default": "mdi:air-filter"
+      },
+      "weighted_mean_co2": {
+        "default": "mdi:molecule-co2"
+      },
+      "ventilation_heat_loss_coefficient": {
+        "default": "mdi:thermometer-lines"
+      },
+      "ventilation_heat_loss": {
+        "default": "mdi:radiator"
+      },
+      "room_decay_ach": {
+        "default": "mdi:chart-line"
+      },
+      "room_mean_co2": {
+        "default": "mdi:molecule-co2"
+      },
+      "outdoor_co2": {
+        "default": "mdi:weather-windy"
+      }
+    },
+    "number": {
+      "daily_co2_production": {
+        "default": "mdi:molecule-co2"
+      }
+    }
+  }
+}

@@ -6,17 +6,20 @@ from bisect import bisect_right
 from collections import deque
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
-from math import inf, isfinite
+from functools import partial
+from math import ceil, floor, inf, isfinite
 from time import monotonic
 
 from homeassistant.components.recorder import get_instance, history, statistics
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
 from homeassistant.util.unit_conversion import SpeedConverter, TemperatureConverter
+from sqlalchemy.exc import SQLAlchemyError
 
-from .analysis import analyze
+from .analysis import Calendar, analyze
 from .co2_production import scaled_production_bounds
 from .const import DOMAIN, GATES, PRODUCTION_MAX, PRODUCTION_MIN, settings, source_ids
 from .open_meteo import async_fetch
+from .repairs import check_sources
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -40,7 +43,7 @@ def _ms(moment):
     return round(moment.timestamp() * 1000)
 
 
-def _numeric(value, unit=None, converter=None):
+def _numeric(value, unit=None, converter=None, *, positive=False):
     try:
         number = float(value)
         if converter and unit:
@@ -50,7 +53,7 @@ def _numeric(value, unit=None, converter=None):
             number = cls.convert(number, unit, target)
     except (TypeError, ValueError, OverflowError):
         return None
-    return number if isfinite(number) else None
+    return number if isfinite(number) and (not positive or number > 0) else None
 
 
 def _converters(config):
@@ -91,32 +94,61 @@ def _parse_state(item):
     return value, changed, unit
 
 
-def _read_statistics(hass, start, query_end, ids):
+def _read_statistics(hass, start, query_end, ids, period="hour"):
     return statistics.statistics_during_period(
         hass,
-        start.replace(minute=0, second=0, microsecond=0),
+        start.replace(minute=0, second=0, microsecond=0) if period == "hour" else start,
         query_end,
         ids,
-        "hour",
+        period,
         {"temperature": "°C", "speed": "m/s"},
         {"mean"},
     )
 
 
-def _read_history(hass, config, start, end, units=None, hourly=False):
-    """Run on Recorder's database executor. Never bridge recorded outages.
+def _timestamp(stamp):
+    return stamp.timestamp() if isinstance(stamp, datetime) else stamp
 
-    Return the series by entity and the epoch milliseconds from which all of them
-    are at full resolution, or infinity if any consists of hourly means only.
-    With hourly set, read raw history only for entities without statistics.
-    """
+
+def _temperature_statistics(hass, start, end, ids):
+    """Only replace complete five-minute intervals. Unrecorded buckets remain gaps."""
+    if not ids:
+        return {}
+    left = datetime.fromtimestamp(ceil(start.timestamp() / 300) * 300, UTC)
+    right = datetime.fromtimestamp(floor(end.timestamp() / 300) * 300, UTC)
+    if left >= right:
+        return {}
+    result = {}
+    left_ts, right_ts = left.timestamp(), right.timestamp()
+    rows = _read_statistics(hass, left, right, ids, "5minute")
+    for key in ids:
+        means = {}
+        for row in rows.get(key, []):
+            stamp = _timestamp(row["start"])
+            if left_ts <= stamp and stamp + 300 <= right_ts:
+                means[stamp] = _numeric(row.get("mean"))
+                means.setdefault(stamp + 300, None)
+        if any(value is not None for value in means.values()):
+            result[key] = means
+    return result
+
+
+def _read_history(
+    hass, config, start, end, units=None, hourly=False, include_decay=True, fit_only=False
+):
+    """Read history off the event loop and report where full-resolution fits are safe."""
     units = units or {}
     ids = source_ids(config)
     gates = {r[k] for r in config["rooms"] for k in GATES if r.get(k)}
+    temperatures = ids & {config.get("indoor_temp_entity"), config.get("outdoor_temp_entity")}
+    if not include_decay or fit_only:
+        ids -= gates
+    if fit_only:
+        ids -= temperatures
     converters = _converters(config)
-    # Recorder uses exclusive end times, while a chart selection includes
-    # the point under both handles. Clip the result at wire precision.
     query_end = end + timedelta(milliseconds=1)
+    start_ts, end_ts = start.timestamp(), end.timestamp()
+    start_ms = _ms(start)
     rows = {}
     summarized = set()
     if hourly and ids - gates:
@@ -124,48 +156,62 @@ def _read_history(hass, config, start, end, units=None, hourly=False):
         summarized = {
             key
             for key in ids - gates
-            if any(row.get("mean") is not None for row in rows.get(key, []))
+            if any(
+                row.get("mean") is not None and _timestamp(row["start"]) < end_ts
+                for row in rows.get(key, [])
+            )
         }
-    raw = {}
-    if detailed := ids - summarized:
-        raw = history.get_significant_states(
-            hass,
-            start,
-            query_end,
-            entity_ids=sorted(detailed),
-            include_start_time_state=True,
-            significant_changes_only=False,
-            minimal_response=True,
-            # Plain timestamps avoid formatting and parsing every row as ISO text.
-            compressed_state_format=True,
-            # Join attributes only if a unit could not be determined beforehand.
-            no_attributes=all(units.get(key) for key in detailed & converters.keys()),
-        )
-    start_ts, end_ts = start.timestamp(), end.timestamp()
-    start_ms, end_ms = _ms(start), _ms(end)
-    series = {}
+    detailed = ids - summarized
+    means = _temperature_statistics(hass, start, end, detailed & temperatures)
+    values = {key: {} for key in ids}
 
-    # Normalize at millisecond resolution to match frontend selections.
     def elapsed(ts):
         return (round(ts * 1000) - start_ms) / _HOUR_MS
 
-    for key in ids:
-        points = {}
-        unit = units.get(key)
-        converter = converters.get(key)
-        for item in raw.get(key, []) if key in detailed else ():
-            value, ts, own_unit = _parse_state(item)
-            # Minimal responses carry attributes on the first state only.
-            unit = own_unit or unit
-            ts = round(ts * 1000)
-            if ts > end_ms:
-                continue
-            if key not in gates:
-                value = _numeric(value, unit, converter)
-                if value is not None and converter is None and value <= 0:
-                    value = None
-            points[max(0, ts - start_ms) / _HOUR_MS] = value
-        series[key] = sorted(points.items())
+    def read_raw(keys, left, right):
+        if not keys or left >= right:
+            return
+        raw = history.get_significant_states(
+            hass,
+            left,
+            right,
+            entity_ids=sorted(keys),
+            include_start_time_state=True,
+            significant_changes_only=False,
+            minimal_response=True,
+            compressed_state_format=True,
+            no_attributes=all(units.get(key) for key in keys & converters.keys()),
+        )
+        # Raw fits include the rounded endpoint. A partial left edge stops before the mean.
+        left_ms = _ms(left)
+        right_ms = _ms(end) + 1 if right == query_end else _ms(right)
+        for key in keys:
+            points = values[key]
+            unit = units.get(key)
+            converter = converters.get(key)
+            for item in raw.get(key, []):
+                value, ts, own_unit = _parse_state(item)
+                unit = own_unit or unit
+                ts = round(ts * 1000)
+                if ts >= right_ms:
+                    continue
+                if key not in gates:
+                    value = _numeric(value, unit, converter, positive=converter is None)
+                points[(max(left_ms, ts) - start_ms) / _HOUR_MS] = value
+
+    read_raw(detailed - means.keys(), start, query_end)
+    # Group shared boundaries. Recorder's carried state belongs at the partial
+    # interval's left edge, never at the start of the full chart.
+    edges = {}
+    for key, buckets in means.items():
+        first, stop = min(buckets), max(buckets)
+        edges.setdefault((start, datetime.fromtimestamp(first, UTC)), set()).add(key)
+        if stop < end_ts:
+            edges.setdefault((datetime.fromtimestamp(stop, UTC), query_end), set()).add(key)
+        values[key].update({elapsed(t): v for t, v in buckets.items() if t < end_ts})
+    for (left, right), keys in edges.items():
+        read_raw(keys, left, right)
+    series = {key: sorted(points.items()) for key, points in values.items()}
     # Long-term hourly means fill only history predating the first raw state.
     # Never overwrite higher-resolution events or infer binary states from means.
     missing = summarized
@@ -178,21 +224,20 @@ def _read_history(hass, config, start, end, units=None, hourly=False):
         limit = series[key][0][0] if series[key] else inf
         prior = {}
         for row in rows.get(key, []):
-            ts = row["start"]
-            if isinstance(ts, datetime):
-                ts = ts.timestamp()
-            if ts > end_ts or ts + 3600 <= start_ts:
+            ts = _timestamp(row["start"])
+            if ts >= end_ts or ts + 3600 <= start_ts:
                 continue
             t = elapsed(max(ts, start_ts))
             if t < limit:
-                prior[t] = _numeric(row.get("mean"))
+                prior[t] = _numeric(row.get("mean"), positive=key not in converters)
                 stop = elapsed(ts + 3600)
                 if stop < min(limit, elapsed(end_ts)):
                     prior[stop] = None
         if prior:
             series[key] = sorted(prior.items()) + series[key]
             first_raw = start_ms + round(limit * _HOUR_MS) if isfinite(limit) else inf
-            detailed_from = max(detailed_from, first_raw)
+            if key not in temperatures:
+                detailed_from = max(detailed_from, first_raw)
     return series, detailed_from
 
 
@@ -236,44 +281,25 @@ class _Snapshot:
 
 @dataclass(slots=True)
 class _Result:
-    """One completed chart analysis."""
+    """Cache the UTC result and the inputs needed to slice other local calendars."""
 
     start_ms: int
     end_ms: int
-    subperiods: list | None
+    calendar: Calendar
     data: dict
     expires: float
 
-    def answer(self, start_ms, end_ms, subperiods, tolerance):
-        """Return the data if it is recent and represents the requested interval."""
-        if (
-            monotonic() >= self.expires
-            or abs(start_ms - self.start_ms) > tolerance
-            or abs(end_ms - self.end_ms) > tolerance
-            or (subperiods is None) != (self.subperiods is None)
-        ):
-            return None
-        if subperiods is None or subperiods == self.subperiods:
-            return self.data
-        # The first and last day move along with a live interval.
-        if len(subperiods) != len(self.subperiods) or any(
-            not start_ms <= new["start_ms"] < new["end_ms"] <= end_ms
-            or any(abs(new[key] - old[key]) > tolerance for key in ("start_ms", "end_ms"))
-            for new, old in zip(subperiods, self.subperiods, strict=True)
-        ):
-            return None
-        # Clients look up baselines by the exact boundaries they sent.
-        baselines = zip(self.data["subperiod_baselines"], subperiods, strict=True)
-        return {**self.data, "subperiod_baselines": [{**old, **new} for old, new in baselines]}
+    def matches(self, start_ms, end_ms, tolerance):
+        return (
+            monotonic() < self.expires
+            and abs(start_ms - self.start_ms) <= tolerance
+            and abs(end_ms - self.end_ms) <= tolerance
+        )
 
 
 @dataclass(slots=True)
 class _Cache:
-    """Everything derived since one scheduled update. Replaced as a whole.
-
-    Requests keep a reference to the cache they started with, so a slow query
-    cannot add outdated results after a refresh.
-    """
+    """Replace the entire generation after a successful scheduled refresh."""
 
     config: dict
     live: _Result
@@ -281,20 +307,24 @@ class _Cache:
     results: deque = field(default_factory=lambda: deque(maxlen=_MAX_RESULTS))
     snapshots: deque = field(default_factory=lambda: deque(maxlen=_MAX_SNAPSHOTS))
 
-    def find_live(self, start_ms, end_ms, subperiods):
-        return self.live.answer(start_ms, end_ms, subperiods, _LIVE_TOLERANCE_MS)
-
-    def find_result(self, start_ms, end_ms, subperiods):
-        if data := self.find_live(start_ms, end_ms, subperiods):
-            return data
+    def find_result(self, start_ms, end_ms, include_decay):
         for result in reversed(self.results):
-            if data := result.answer(start_ms, end_ms, subperiods, _RESULT_TOLERANCE_MS):
-                return data
+            if result.calendar.include_decay == include_decay and result.matches(
+                start_ms, end_ms, _RESULT_TOLERANCE_MS
+            ):
+                return result
+        if self.live.matches(start_ms, end_ms, _LIVE_TOLERANCE_MS):
+            return self.live
+        if not include_decay:
+            for result in reversed(self.results):
+                if result.matches(start_ms, end_ms, _RESULT_TOLERANCE_MS):
+                    return result
         return None
 
     def add_result(self, result):
-        # An explicit refresh of the live interval must not be followed by older data.
-        if self.find_live(result.start_ms, result.end_ms, result.subperiods):
+        if result.calendar.include_decay and self.live.matches(
+            result.start_ms, result.end_ms, _LIVE_TOLERANCE_MS
+        ):
             result.expires = monotonic() + _LIVE_TTL
             self.live = result
         else:
@@ -321,17 +351,37 @@ class AnalysisCoordinator(DataUpdateCoordinator):
         )
         self.entry = entry
         self._cache = None
+        self._reads = {}
+        self.source_entities = source_ids(self.config)
 
     @property
     def config(self):
         return settings(self.entry)
 
-    async def async_refresh(self):
-        """Discard cached analyses before an explicit refresh or a settings change."""
-        self._cache = None
-        await super().async_refresh()
+    async def _async_read(
+        self, config, start, end, hourly=False, include_decay=True, fit_only=False
+    ):
+        """Share identical in-flight work without letting a cancelled client cancel others."""
+        key = (start, end, hourly, include_decay, fit_only)
+        active = self._reads.get(key)
+        if active is None or active[0] != config:
+            task = self.hass.async_create_task(
+                self._async_query(config, start, end, hourly, include_decay, fit_only)
+            )
+            self._reads[key] = config, task
 
-    async def _async_read(self, config, start, end, hourly=False):
+            def done(completed):
+                if self._reads.get(key) == (config, completed):
+                    del self._reads[key]
+                if not completed.cancelled():
+                    completed.exception()  # All original callers may have disconnected.
+
+            task.add_done_callback(done)
+        else:
+            _, task = active
+        return await asyncio.shield(task)
+
+    async def _async_query(self, config, start, end, hourly, include_decay, fit_only):
         """Query Recorder and, only when selected, Open-Meteo at the same time."""
         queried_ms = _ms(datetime.now(UTC))
         reads = [
@@ -343,6 +393,8 @@ class AnalysisCoordinator(DataUpdateCoordinator):
                 end,
                 _read_units(self.hass, config),
                 hourly,
+                include_decay,
+                fit_only,
             )
         ]
         if config["outdoor_co2_mode"] == "open_meteo":
@@ -359,27 +411,29 @@ class AnalysisCoordinator(DataUpdateCoordinator):
             expires=monotonic() + _SNAPSHOT_TTL,
         )
 
-    async def _async_series(self, config, start, end, subperiods=None, hourly=False):
-        snapshot = await self._async_read(config, start, end, hourly)
-        data = await self.hass.async_add_executor_job(
-            analyze,
-            config,
-            snapshot.events,
-            start,
-            end,
-            None,
-            subperiods,
-            snapshot.model_points,
+    async def _async_series(self, config, start, end, hourly=False, include_decay=True):
+        snapshot = await self._async_read(config, start, end, hourly, include_decay)
+        data, calendar = await self.hass.async_add_executor_job(
+            partial(
+                analyze,
+                config,
+                snapshot.events,
+                start,
+                end,
+                model_points=snapshot.model_points,
+                include_decay=include_decay,
+                return_calendar=True,
+            )
         )
         data["entry_id"] = self.entry.entry_id
-        result = _Result(_ms(start), _ms(end), subperiods, data, monotonic() + _RESULT_TTL)
+        result = _Result(_ms(start), _ms(end), calendar, data, monotonic() + _RESULT_TTL)
         return result, snapshot
 
     async def _async_fit(self, config, cache, start, end, fit):
         start_ms, end_ms = _ms(start), _ms(end)
         snapshot = cache.find_snapshot(start_ms, end_ms) if cache else None
         if snapshot is None:
-            snapshot = await self._async_read(config, start, end)
+            snapshot = await self._async_read(config, start, end, fit_only=True)
             if cache:
                 cache.add_snapshot(snapshot)
 
@@ -390,7 +444,14 @@ class AnalysisCoordinator(DataUpdateCoordinator):
         return await self.hass.async_add_executor_job(fit_selection)
 
     async def async_analyze(
-        self, start=None, end=None, fit=None, subperiods=None, force_refresh=False
+        self,
+        start=None,
+        end=None,
+        fit=None,
+        subperiods=None,
+        force_refresh=False,
+        days=None,
+        include_decay=True,
     ):
         """Answer a chart or fit request, from memory if recent data covers it."""
         config = self.config
@@ -409,27 +470,46 @@ class AnalysisCoordinator(DataUpdateCoordinator):
             cache = None
         if fit is not None:
             return await self._async_fit(config, cache, start, end, fit)
-        hourly = end - start >= _HOURLY_FROM
-        if cache:
-            window = _ms(start), _ms(end), subperiods
-            if not force_refresh and (data := cache.find_result(*window)):
-                return data
-            # Refreshing the scheduled window must not reduce its resolution.
-            hourly = hourly and not cache.find_live(*window)
-        result, snapshot = await self._async_series(config, start, end, subperiods, hourly)
-        if cache:
-            cache.add_result(result)
-            cache.add_snapshot(snapshot)
-        return result.data
+        left, right = _ms(start), _ms(end)
+        if left >= right:
+            raise ValueError("Selection must span at least one millisecond")
+        if subperiods and any(not left <= p["start_ms"] < p["end_ms"] <= right for p in subperiods):
+            raise ValueError("Subperiods must lie within the requested interval")
+        if days and any(p["start_ms"] >= p["end_ms"] for p in days):
+            raise ValueError("Each day must have positive duration")
+        result = (
+            cache.find_result(left, right, include_decay) if cache and not force_refresh else None
+        )
+        if result is None:
+            live = cache and cache.live.matches(left, right, _LIVE_TOLERANCE_MS)
+            hourly = end - start >= _HOURLY_FROM and not live
+            result, snapshot = await self._async_series(config, start, end, hourly, include_decay)
+            if cache:
+                cache.add_result(result)
+                cache.add_snapshot(snapshot)
+        project = partial(result.calendar.project, result.data, days, subperiods, include_decay)
+        if days and sum(map(len, result.calendar.gates.values())) > 1000:
+            return await self.hass.async_add_executor_job(project)
+        return project()
 
     async def _async_update_data(self):
         # Entities keep using raw states for any averaging period.
-        config = self.config
-        end = datetime.now(UTC)
-        start = end - timedelta(days=config["averaging_days"])
         try:
+            config = self.config
+            if self.hass.is_running:
+                check_sources(self.hass, self.entry, config)
+            end = datetime.now(UTC)
+            start = end - timedelta(days=config["averaging_days"])
             result, snapshot = await self._async_series(config, start, end)
-        except (ValueError, OverflowError) as exc:
+        except (
+            SQLAlchemyError,
+            KeyError,
+            RuntimeError,
+            TimeoutError,
+            OSError,
+            ValueError,
+            OverflowError,
+        ) as exc:
             raise UpdateFailed(str(exc)) from exc
         result.expires = snapshot.expires = monotonic() + _LIVE_TTL
         self._cache = _Cache(config, result, snapshot)

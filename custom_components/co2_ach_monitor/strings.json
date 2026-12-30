@@ -341,5 +341,15 @@
         "open_meteo": "Open-Meteo Air Quality (cloud model, uses HA location)"
       }
     }
+  },
+  "issues": {
+    "missing_source": {
+      "title": "A configured source is missing",
+      "description": "Home Assistant cannot find {entity_id}. Restore the entity or select a replacement in the CO₂ ACH Monitor integration options. A missing occupancy or opening sensor prevents decay detection."
+    },
+    "unsupported_unit": {
+      "title": "A configured source uses an unsupported unit",
+      "description": "Check the unit of {entity_id}. Use ppm for CO₂, a temperature unit for indoor and outdoor temperatures, or a speed unit for wind. Correct the source or choose another entity in the CO₂ ACH Monitor integration options."
+    }
   }
 }

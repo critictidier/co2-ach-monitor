@@ -9,7 +9,7 @@ from importlib.util import module_from_spec, spec_from_file_location
 from math import exp
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, Mock
+from unittest.mock import AsyncMock, Mock, create_autospec
 
 import pytest
 import voluptuous as vol
@@ -40,7 +40,7 @@ def test_metadata():
     assert manifest["domain"] == DOMAIN
     assert manifest["codeowners"] == ["@critictidier"]
     assert manifest["documentation"] == "https://github.com/critictidier/co2-ach-monitor"
-    assert manifest["version"] == "0.3.1"
+    assert manifest["version"] == "0.4.0"
     assert manifest["categories"] == ["sensors.air_quality", "climate.fans_ventilation"]
     assert list(manifest) == ["domain", "name", *sorted(manifest.keys() - {"domain", "name"})]
     license_text = (ROOT / "LICENSE").read_text()
@@ -150,6 +150,7 @@ def runtime(monkeypatch, meteo):
     async def execute(func, *args):
         return func(*args)
 
+    stub("sqlalchemy.exc", SQLAlchemyError=type("SQLAlchemyError", (Exception,), {}))
     raw = {}
     statistics = {}
     recorder = SimpleNamespace(async_add_executor_job=AsyncMock(side_effect=execute))
@@ -187,6 +188,8 @@ def runtime(monkeypatch, meteo):
         ),
     )
     hass = SimpleNamespace(
+        is_running=False,
+        async_create_task=asyncio.create_task,
         data={},
         config=SimpleNamespace(latitude=0, longitude=0),
         config_entries=SimpleNamespace(
@@ -196,6 +199,23 @@ def runtime(monkeypatch, meteo):
     )
     entry = SimpleNamespace(
         entry_id="example", data={"name": "House", "rooms": [dict(ROOM)]}, options={}
+    )
+    issues = SimpleNamespace(
+        async_create_issue=create_autospec(lambda *args, config_entry_id=None, **kwargs: None),
+        async_delete_issue=Mock(),
+        IssueSeverity=SimpleNamespace(WARNING="warning"),
+    )
+    stub("homeassistant.helpers", issue_registry=issues)
+    helpers = _load("repairs")
+    monkeypatch.setitem(sys.modules, helpers.__name__, helpers)
+    stub(
+        "homeassistant.const",
+        EVENT_HOMEASSISTANT_STARTED="started",
+        EntityCategory=SimpleNamespace(CONFIG="config"),
+    )
+    stub(
+        "homeassistant.exceptions",
+        ConfigEntryNotReady=type("ConfigEntryNotReady", (Exception,), {}),
     )
     module = _load("coordinator")
     monkeypatch.setitem(sys.modules, module.__name__, module)
@@ -222,6 +242,8 @@ def runtime(monkeypatch, meteo):
 
     return SimpleNamespace(
         request=request,
+        issues=issues,
+        helpers=helpers,
         raw=raw,
         statistics=statistics,
         recorder=recorder,
@@ -272,7 +294,7 @@ def test_recorder_and_manual_fit(runtime):
     assert result["weighted_co2"] == result["rooms"][0]["co2"]
     runtime.recorder.async_add_executor_job.assert_awaited_once()
     runtime.hass.async_add_executor_job.assert_awaited_once()
-    runtime.db.statistics.statistics_during_period.assert_not_called()
+    assert runtime.db.statistics.statistics_during_period.call_args.args[4] == "5minute"
     fit = runtime.request("fit_decay", room_id="room1", refine=True, **DATES)
     assert fit["ach"] == pytest.approx(0.35)
     assert fit["avg_wind_speed"] == 7.5
@@ -402,18 +424,27 @@ def test_brand_icon_and_size():
     assert int.from_bytes(icon[16:20], "big") == int.from_bytes(icon[20:24], "big") == 256
 
 
-def test_hourly_statistics_include_both_selected_endpoints(runtime):
+def test_hourly_statistics_exclude_bucket_starting_at_end(runtime):
     runtime.statistics[ROOM["co2_entity"]] = [
         {"start": START.timestamp() + i * 3600, "mean": 510 + 620 * exp(-0.35 * i)}
         for i in range(9)
     ]
     fit = runtime.request("fit_decay", **DATES, refine=True)
-    assert len(fit["fitted_curve"]) == 9
+    assert len(fit["fitted_curve"]) == 8
     assert fit["ach"] == pytest.approx(0.35)
     selection = {**DATES, "start_iso": (START + timedelta(minutes=20)).isoformat()}
     result = runtime.request("get_series", **selection)
     assert result["weighted_co2"][0][0] == int(START.timestamp() * 1000) + 1200000
     assert runtime.db.statistics.statistics_during_period.call_args.args[1] == START
+
+
+def test_hourly_nonpositive_co2_means_are_gaps(runtime):
+    runtime.statistics[ROOM["co2_entity"]] = [
+        {"start": START.timestamp() + i * 3600, "mean": v} for i, v in enumerate((800, 0, 700, -1))
+    ]
+    result = runtime.request("get_series", **DATES)
+    assert [v for _, v in result["weighted_co2"]] == [800, None, 700, None]
+    assert result["average"]["weighted_mean_co2_ppm"] == 750
 
 
 def test_chart_selection_includes_rounded_endpoint(runtime):
@@ -715,6 +746,8 @@ def test_sensor_registration_attributes_and_cleanup(runtime, mode, meteo):
             async_entries_for_config_entry=lambda reg, entry_id: records,
         ),
     )
+    runtime.recorder.async_db_ready = asyncio.sleep(0, result=True)
+    hass.is_running = True
     hass.config_entries.async_forward_entry_setups = AsyncMock()
     assert asyncio.run(async_setup_entry(hass, entry))
     if mode == "open_meteo":
@@ -734,7 +767,7 @@ def test_sensor_registration_attributes_and_cleanup(runtime, mode, meteo):
     )
     runtime.stub(
         "homeassistant.components.sensor",
-        SensorEntity=object,
+        RestoreSensor=object,
         SensorStateClass=SimpleNamespace(MEASUREMENT="measurement"),
         SensorDeviceClass=SimpleNamespace(CO2="carbon_dioxide", POWER="power"),
     )
@@ -763,7 +796,210 @@ def test_sensor_registration_attributes_and_cleanup(runtime, mode, meteo):
     assert model.extra_state_attributes == {
         "source": "open_meteo",
         "model": "Copernicus CAMS via Open-Meteo",
-        "attribution": "Air quality data by Open-Meteo.com (Copernicus CAMS)",
     }
+    assert model._attr_attribution == "Air quality data by Open-Meteo.com (Copernicus CAMS)"
     coordinator.data["outdoor_co2"] = []
     assert model.native_value is None
+
+
+def test_icons_cover_all_translation_keys():
+    strings = json.loads((COMPONENT / "strings.json").read_text())
+    icons = json.loads((COMPONENT / "icons.json").read_text())["entity"]
+    for platform in ("sensor", "number"):
+        assert icons[platform].keys() == strings["entity"][platform].keys()
+        assert all(item["default"].startswith("mdi:") for item in icons[platform].values())
+    assert set(strings["issues"]) == {"missing_source", "unsupported_unit"}
+
+
+def test_cold_start_and_versioned_panel_lifecycle(runtime):
+    from custom_components.co2_ach_monitor import CARD, PANEL, _frontend_urls, async_unload_entry
+
+    hass, entry = runtime.hass, runtime.entry
+    hass.data[DOMAIN] = {"entries": {}, "assets": _frontend_urls()}
+    components = sys.modules["homeassistant.components"]
+    components.frontend = SimpleNamespace(
+        add_extra_js_url=Mock(), remove_extra_js_url=Mock(), async_remove_panel=Mock()
+    )
+    components.panel_custom = SimpleNamespace(async_register_panel=AsyncMock())
+    sys.modules["homeassistant.helpers"].entity_registry = SimpleNamespace(
+        async_get=Mock(), async_entries_for_config_entry=Mock(return_value=[])
+    )
+    hass.config_entries.async_forward_entry_setups = AsyncMock()
+    hass.config_entries.async_unload_platforms = AsyncMock(return_value=True)
+    hass.bus = SimpleNamespace(async_listen_once=Mock(return_value=Mock()))
+    entry.async_on_unload = Mock()
+    runtime.recorder.async_db_ready = asyncio.sleep(0, result=False)
+    with pytest.raises(sys.modules["homeassistant.exceptions"].ConfigEntryNotReady):
+        asyncio.run(async_setup_entry(hass, entry))
+    hass.config_entries.async_forward_entry_setups.assert_not_awaited()
+    runtime.recorder.async_db_ready = asyncio.sleep(0, result=True)
+    assert asyncio.run(async_setup_entry(hass, entry))
+    hass.config_entries.async_forward_entry_setups.assert_awaited_once()
+    components.frontend.add_extra_js_url.assert_called_once_with(hass, _frontend_urls()[CARD])
+    assert (
+        components.panel_custom.async_register_panel.call_args.kwargs["module_url"]
+        == _frontend_urls()[PANEL]
+    )
+    refresh = entry.runtime_data.async_refresh
+    refresh.assert_not_awaited()
+    event, listener = hass.bus.async_listen_once.call_args.args
+    assert event == "started"
+    asyncio.run(listener(None))
+    refresh.assert_awaited_once()
+    assert asyncio.run(async_unload_entry(hass, entry))
+    components.frontend.remove_extra_js_url.assert_called_once_with(hass, _frontend_urls()[CARD])
+    entry.async_on_unload.call_args.args[0]()
+    hass.bus.async_listen_once.return_value.assert_not_called()
+
+
+def test_repairs_after_start_and_recovery(runtime):
+    hass, entry = runtime.hass, runtime.entry
+    gate = "binary_sensor.sample_window"
+    entry.data["rooms"][0]["window_entity"] = gate
+    entry.data["indoor_temp_entity"] = "sensor.sample_temp"
+    states = {ROOM["co2_entity"]: state(0, 800), "sensor.sample_temp": state(0, 20, "unknown_unit")}
+    hass.states = states
+    asyncio.run(runtime.coordinator._async_update_data())
+    runtime.issues.async_create_issue.assert_not_called()
+    hass.is_running = True
+    asyncio.run(runtime.coordinator._async_update_data())
+    issues = runtime.issues.async_create_issue.call_args_list
+    assert {call.kwargs["translation_key"] for call in issues} == {
+        "missing_source",
+        "unsupported_unit",
+    }
+    assert {call.kwargs["translation_placeholders"]["entity_id"] for call in issues} == {
+        gate,
+        "sensor.sample_temp",
+    }
+    assert all(call.kwargs["config_entry_id"] == entry.entry_id for call in issues)
+    runtime.issues.async_create_issue.reset_mock()
+    runtime.issues.async_delete_issue.reset_mock()
+    states[gate] = state(0, "off", None)
+    states["sensor.sample_temp"] = state(0, 72, "°F")
+    asyncio.run(runtime.coordinator._async_update_data())
+    runtime.issues.async_create_issue.assert_not_called()
+    for call in issues:
+        runtime.issues.async_delete_issue.assert_any_call(*call.args)
+
+
+def test_repairs_legacy_signature_and_non_string_unit(runtime):
+    def create_issue(
+        hass, domain, issue_id, *, is_fixable, severity, translation_key, translation_placeholders
+    ):
+        pass
+
+    runtime.issues.async_create_issue = create_autospec(create_issue)
+    runtime.hass.is_running = True
+    key = ROOM["co2_entity"]
+    runtime.hass.states = {key: state(0, 750, 42)}
+    asyncio.run(runtime.coordinator._async_update_data())
+    call = runtime.issues.async_create_issue.call_args
+    assert call.args == (runtime.hass, DOMAIN, f"example_source_{key}")
+    assert call.kwargs["translation_key"] == "unsupported_unit"
+
+
+def test_diagnostics_are_redacted_and_bounded(runtime):
+    def redact(value, keys):
+        if isinstance(value, list):
+            return [redact(v, keys) for v in value]
+        if isinstance(value, dict):
+            return {k: "REDACTED" if k in keys else redact(v, keys) for k, v in value.items()}
+        return value
+
+    runtime.stub("homeassistant.components.diagnostics", async_redact_data=redact)
+    diagnostics = _load("diagnostics")
+    hass, entry = runtime.hass, runtime.entry
+    entry.options = {k: "sensitive" for k in ("occupants", "schedule", "latitude", "longitude")}
+    hass.states = {ROOM["co2_entity"]: state(0, 750)}
+    entry.runtime_data = coord = runtime.coordinator
+    coord.data = None
+    coord.last_update_success = False
+    get = diagnostics.async_get_config_entry_diagnostics
+    assert asyncio.run(get(hass, entry))["latest_window"] is None
+    runtime.raw[ROOM["co2_entity"]] = [
+        state(i / 12, 430 + 600 * exp(-0.4 * i / 12)) for i in range(97)
+    ]
+    coord.data = runtime.request("get_series", **DATES)
+    coord.last_update_success = True
+    report = asyncio.run(get(hass, entry))
+    text = json.dumps(report)
+    assert all(
+        word not in text
+        for word in ("sensitive", ROOM["co2_entity"], "weighted_co2", "room_fits", "fitted_curve")
+    )
+    assert report["coordinator"]["last_update_success"]
+    assert report["daily_status"]["counts"] == {"detected": 1}
+    assert report["latest_window"]["ach"] == pytest.approx(0.4)
+    assert not report["open_meteo"]["enabled"]
+    assert report["sources"] == [{"role": "co2", "health": "ok"}]
+
+
+def test_restore_sensors_until_first_success_and_number_available(runtime):
+    class Entity:
+        def __init__(self, coordinator, key, room=None):
+            self.coordinator = coordinator
+            self._attr_translation_key = key
+
+        async def async_added_to_hass(self):
+            pass
+
+    class Restore:
+        async def async_get_last_sensor_data(self):
+            return SimpleNamespace(native_value=0.52)
+
+        async def async_get_last_state(self):
+            return SimpleNamespace(
+                attributes={"last_decay_end": START.isoformat(), "last_skip_reason": "small_drop"}
+            )
+
+    runtime.stub(f"custom_components.{DOMAIN}.entity", MonitorEntity=Entity)
+    runtime.stub(
+        "homeassistant.components.sensor",
+        RestoreSensor=Restore,
+        SensorStateClass=SimpleNamespace(MEASUREMENT="measurement"),
+        SensorDeviceClass=SimpleNamespace(CO2="carbon_dioxide", POWER="power"),
+    )
+    runtime.stub(
+        "homeassistant.components.number",
+        NumberEntity=object,
+        NumberMode=SimpleNamespace(BOX="box"),
+    )
+    sensor, number = _load("sensor"), _load("number")
+    assert sensor.PARALLEL_UPDATES == number.PARALLEL_UPDATES == 0
+    coord = runtime.coordinator
+    coord.last_update_success = False
+    coord.data = None
+    production = number.DailyProduction(coord, "daily_co2_production")
+    assert production.available and production._attr_entity_category == "config"
+    invalid = sensor.MonitorSensor(coord, "average_ach")
+    invalid.async_get_last_sensor_data = AsyncMock(return_value=SimpleNamespace(native_value=True))
+    asyncio.run(invalid.async_added_to_hass())
+    assert invalid.native_value is None
+    outdoor = sensor.OutdoorCO2Sensor(coord, "outdoor_co2")
+    building = sensor.MonitorSensor(coord, "decay_ach")
+    room = sensor.MonitorSensor(coord, "room_decay_ach", ROOM)
+    for entity in (outdoor, building, room):
+        assert entity.native_value is None
+        asyncio.run(entity.async_added_to_hass())
+        assert entity.native_value == 0.52
+        assert entity.available
+    assert (
+        room.extra_state_attributes
+        == building.extra_state_attributes
+        == {"last_decay_end": START.isoformat(), "last_skip_reason": "small_drop"}
+    )
+    runtime.raw[ROOM["co2_entity"]] = [
+        state(i / 12, 430 + 600 * exp(-0.4 * i / 12)) for i in range(97)
+    ]
+    coord.data = runtime.request("get_series", **DATES)
+    assert outdoor.native_value is None
+    for entity in (room, building):
+        assert entity.native_value == pytest.approx(0.4)
+        attrs = entity.extra_state_attributes
+        assert attrs["last_decay_end"] == END.isoformat()
+        assert attrs["last_skip_reason"] is None and "room_fits" not in attrs["latest_window"]
+    runtime.raw.clear()
+    coord.data = runtime.request("get_series", **DATES)
+    assert room.native_value is building.native_value is None
+    assert room.extra_state_attributes["last_skip_reason"] == "no_data"

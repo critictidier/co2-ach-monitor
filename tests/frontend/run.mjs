@@ -3,7 +3,8 @@
  *   node tests/frontend/run.mjs [--only text] [--shard 1/3] [--shots folder [--scale 2] [--fonts folder]]
  *
  * server.py runs the integration's real request schemas, handlers and analysis over simulated
- * readings, so every payload is checked against the backend. PYTHON selects the interpreter.
+ * readings, so every payload is checked against the backend. HOUSEHOLDS below adds scenarios with
+ * days that have no decay. PYTHON selects the interpreter.
  */
 
 import assert from "node:assert/strict";
@@ -24,6 +25,9 @@ const fonts = Object.entries(shots && option("--fonts") ? { 400: "Regular", 500:
 const [shard, shards] = (option("--shard") || "1/1").split("/").map(Number);
 const PARALLEL = Number(process.env.BROWSER_PARALLEL || (process.env.CI ? 1 : 3));
 const HOUR = 3600e3;
+const NOW = Date.UTC(2026, 0, 31, 20); // The clock of index.html. London is on UTC in January.
+const MIDNIGHT = Date.UTC(2026, 0, 31);
+const DAY = 24 * HOUR;
 const checks = [];
 const check = (name, options, run) => checks.push({ name, options, run });
 const near = (actual, expected, tolerance, what) =>
@@ -69,6 +73,13 @@ const helpers = (page) => ({
     })()`),
 });
 
+/** The day rows, windows and view that the panel currently holds. */
+const PANEL = `(() => { const { decay, selection, fits, day } = harness.elements[0];
+  return { view: decay.view, ctx: decay.ctx, rows: decay.data.daily_status, windows: decay.data.windows,
+    rejected: decay.data.rejected_candidates, selection, day, fitted: Object.values(fits).filter((f) => f.ok).length } })()`;
+const inLondon = (ms, options) => new Date(ms).toLocaleString("en-GB", { timeZone: "Europe/London", ...options });
+const isMidnight = (ms) => inLondon(ms, { hour: "2-digit", minute: "2-digit" }) === "00:00";
+const SERIES_KEYS = ["type", "entry_id", "start_iso", "end_iso"];
 const exact = (message, keys) => assert.deepEqual(Object.keys(message).sort(), [...keys].sort());
 const FIT_KEYS = ["type", "entry_id", "room_id", "start_iso", "end_iso", "refine"];
 const fitRooms = (fits, ...ids) =>
@@ -77,32 +88,37 @@ const SCHEDULE_KEYS = ["type", "entry_id", "occupants", "schedule", "interpolate
 
 /* ---------- Decay ---------- */
 
-check("decay: loads the latest window and fits every eligible room", {}, async (page, h) => {
+check("decay: loads the latest window with its fits in one request", {}, async (page, h) => {
   const [config, ...more] = await h.sent("get_config");
   assert.equal(more.length, 0);
   assert.deepEqual(config, { type: "co2_ach_monitor/get_config" });
   const [series] = await h.sent("get_series");
-  exact(series, ["type", "entry_id", "start_iso", "end_iso"]);
+  exact(series, [...SERIES_KEYS, "days"]);
+  assert.deepEqual(series.days.map((d) => d.start_ms), [6, 5, 4, 3, 2, 1, 0].map((n) => MIDNIGHT - n * DAY), "one row per local day");
+  assert.equal(series.days.at(-1).end_ms, NOW, "today ends now");
   near(Date.parse(series.end_iso) - Date.parse(series.start_iso), 7 * 24 * HOUR, 1, "loaded period");
-  const fits = await h.sent("fit_decay");
-  fitRooms(fits, 0, 1, 2, 3, 4);
+  assert.equal((await h.sent("fit_decay")).length, 0, "get_series already returned every room fit");
   assert.equal((await h.sent("calculate_schedule")).length, 0);
-  fits.forEach((fit) => exact(fit, FIT_KEYS));
-  const chip = await page.eval(`(() => { const w = harness.elements[0].decay.data.windows.at(-1); return [w.start_ms, w.end_ms, w.ach] })()`);
-  assert.deepEqual([Date.parse(fits[0].start_iso), Date.parse(fits[0].end_iso)], chip.slice(0, 2));
+  const { view, windows, selection, fitted } = await page.eval(PANEL);
+  assert.deepEqual(view, [NOW - DAY, NOW], "the real last 24 hours");
+  const latest = windows.at(-1);
+  assert.deepEqual(selection, [latest.start_ms, latest.end_ms]);
+  assert.equal(fitted, 5);
   // The tiles must follow from the per-room results: medians, then 0.336 x ACH x V.
   const { ach, volume, valid } = await page.eval(`(() => { const p = harness.elements[0]; const s = p.fitSummary();
     return { ach: s.ach, volume: p.decay.data.total_volume_m3, valid: Object.values(p.fits).filter((f) => f.ok).map((f) => f.ach) } })()`);
   const sorted = valid.sort((a, b) => a - b);
   const middle = sorted.length / 2;
+  near(ach, latest.room_median_ach, 1e-12, "the backend's own room median");
   near(ach, sorted.length % 2 ? sorted[Math.floor(middle)] : (sorted[middle - 1] + sorted[middle]) / 2, 1e-12, "median");
   const tiles = await h.texts(".kpi .v");
   assert.equal(tiles[0], `${ach.toFixed(2)}ACH`);
   assert.equal(tiles[3], `${(0.336 * ach * volume).toFixed(1)}W/K`);
   assert.match((await h.texts(".kpi-s"))[3], new RegExp(`${(0.336 * ach * volume * 23).toFixed(0)} W at 23 K design.*Excludes fabric loss$`));
   assert.match(await page.eval(`q(".kpi:nth-child(4)").title`), /^Air-change heat loss only — excludes fabric loss/);
-  assert.equal(await page.eval(`qa(".chip[aria-pressed=true][data-act=chip]").length`), 1);
-  assert.match(await h.text(".chips .what"), /Detected decay windows.*Whole-building values/);
+  assert.equal(await h.text(".day[aria-pressed=true] .val"), ach.toFixed(2), "the day cell agrees with the tile");
+  assert.equal(await page.eval(`qa(".week .day").length`), 7);
+  assert.equal(await page.eval(`!!q("[data-key=notice]")`), false);
   assert.match(await h.text(".formula"), /fit: \d+ \+ \d+ · exp\(−0\.\d\d t\)/);
   assert.ok(await page.eval(`q(".fit").getAttribute("d").length > 50`));
 });
@@ -191,21 +207,23 @@ check("decay: refine, focus and room toggles", {}, async (page, h) => {
   await page.until(`harness.elements[0].fitSummary().count === ${count}`);
 });
 
-check("decay: chips open their window with a full fit", {}, async (page, h) => {
+check("decay: day cells open their window without a request", {}, async (page, h) => {
   await h.forget();
-  const id = await page.eval(`qa("[data-act=chip]")[2].dataset.id`);
-  await h.click(`[data-act=chip][data-id="${id}"]`);
+  await h.click(".week .day:nth-child(3)");
   await h.settle();
-  const fits = await h.sent("fit_decay");
-  fitRooms(fits, 0, 1, 2, 3, 4);
-  assert.ok(fits.every((f) => f.refine === true && Date.parse(f.start_iso) === Number(id)));
-  assert.equal(await page.eval(`q(".chip[aria-pressed=true][data-act=chip]").dataset.id`), id);
-  // Hidden rooms are left out of a new selection.
+  const { rows, view, selection, fitted } = await page.eval(PANEL);
+  const { window } = rows[2];
+  assert.deepEqual(selection, [window.start_ms, window.end_ms]);
+  assert.ok(view[0] <= window.start_ms && view[1] >= window.end_ms && view[1] - view[0] === DAY, "the view moved to that day");
+  assert.equal(fitted, 5);
+  assert.equal(await page.eval(`q(".day[aria-pressed=true]").dataset.id`), String(rows[2].start_ms));
+  // Hidden rooms leave the median but not the backend's value for the day.
   await h.click('.swatch[data-id="house-room0"]');
-  await h.forget();
-  await h.click("[data-act=chip]");
+  await h.click(".week .day:nth-child(4)");
   await h.settle();
-  fitRooms(await h.sent("fit_decay"), 1, 2, 3, 4);
+  assert.match(await h.text(".kpi-s"), /Median of 4 rooms/);
+  assert.match(await h.text("[data-key=week] .sec"), /all rooms$/);
+  assert.equal(await page.eval("harness.calls.length"), 0);
 });
 
 check("decay: ranges, shifting and custom dates", {}, async (page, h) => {
@@ -217,11 +235,11 @@ check("decay: ranges, shifting and custom dates", {}, async (page, h) => {
     return h.sent("get_series");
   };
   const [week] = await load(() => h.click('[data-act=range][data-id="7d"]'));
-  near(Date.parse(week.end_iso) - Date.parse(week.start_iso), 7 * 24 * HOUR, 1, "week");
+  assert.deepEqual([Date.parse(week.start_iso), Date.parse(week.end_iso)], [MIDNIGHT - 6 * DAY, NOW], "whole local days up to now");
   assert.equal(await page.eval(`q("[data-field=window]").type`), "datetime-local");
   assert.ok(await page.eval(`q('[data-act=shift][data-id="1"]').disabled`));
   const [earlier] = await load(() => h.click('[data-act=shift][data-id="-1"]'));
-  near(Date.parse(earlier.end_iso), Date.parse(week.start_iso), 1000, "previous week");
+  assert.deepEqual([Date.parse(earlier.start_iso), Date.parse(earlier.end_iso)], [MIDNIGHT - 13 * DAY, MIDNIGHT - 6 * DAY], "previous week");
   await load(() => h.click('[data-act=range][data-id="custom"]'));
   await h.forget();
   await page.eval(`type('[data-field=custom][data-id="0"]', "2026-01-05", "change")`);
@@ -230,8 +248,10 @@ check("decay: ranges, shifting and custom dates", {}, async (page, h) => {
   await h.settle();
   const custom = (await h.sent("get_series")).at(-1);
   assert.deepEqual([custom.start_iso, custom.end_iso], ["2026-01-05T00:00:00.000Z", "2026-01-09T00:00:00.000Z"]);
-  const back = await load(() => h.click('[data-act=range][data-id="24h"]'));
-  assert.equal(back.length, 0, "zooming in reuses loaded data");
+  await load(() => h.click('[data-act=range][data-id="24h"]'));
+  assert.deepEqual((await page.eval(PANEL)).view, [NOW - DAY, NOW], "24h always means the last 24 hours");
+  await load(() => h.click('[data-act=range][data-id="7d"]'));
+  assert.equal((await load(() => h.click('[data-act=range][data-id="24h"]'))).length, 0, "zooming in reuses loaded data");
   await load(() => h.click('[data-act=shift][data-id="-1"]'));
 });
 
@@ -243,7 +263,334 @@ check("decay: a pending custom date stays with its view", {}, async (page, h) =>
   await page.until(`sent("get_series").some((m) => m.start_iso === "2026-01-23T00:00:00.000Z")`);
   await h.settle();
   assert.equal(await page.eval("harness.elements[0].decay.ctx[0]"), Date.UTC(2026, 0, 23));
-  assert.equal(await page.eval("harness.elements[0].average.range[0]"), Date.UTC(2026, 0, 1, 20), "average range is unchanged");
+  assert.equal(await page.eval("harness.elements[0].average.view[0]"), Date.UTC(2026, 0, 2), "average range is unchanged");
+});
+
+/* ---------- Days with and without a decay ---------- */
+
+const LAST_DECAY = [Date.UTC(2026, 0, 29, 8), Date.UTC(2026, 0, 29, 16, 15)]; // In the mixed household.
+
+check("skipped: the last 24 hours stay on screen and say why nothing counted", { scenario: "mixed" }, async (page, h) => {
+  const { view, selection, rejected } = await page.eval(PANEL);
+  assert.deepEqual(view, [NOW - DAY, NOW], "no silent jump to an older decay");
+  assert.equal(selection, null);
+  assert.equal((await h.sent("fit_decay")).length, 0);
+  assert.deepEqual((await h.texts(".kpi .v")).slice(0, 1), ["–"]);
+  assert.match((await h.texts(".kpi-s"))[0], /^Last: 0\.\d\d ACH, Jan 29$/);
+  assert.match(await h.text("[data-key=notice]"), /^No decay in the last 24 hoursCO₂ fell 60 ppm, Fri 19:15 – Sat 10:10\. Detection needs 120 ppm\.InspectShow last decay, Thu, Jan 29$/);
+  const outline = await page.eval(`qa(".skipped").map((r) => [getComputedStyle(r).strokeDasharray, getComputedStyle(r).fill])`);
+  assert.equal(outline.length, 1);
+  assert.notEqual(outline[0][0], "none", "a dashed outline");
+  assert.deepEqual(await h.texts(".skipped-label"), ["Skipped: small drop"]);
+
+  await h.forget();
+  await h.click("[data-act=inspect]");
+  await h.settle();
+  const fall = rejected.at(-1);
+  const fits = await h.sent("fit_decay");
+  fitRooms(fits, 0, 1, 2, 3, 4, 5);
+  for (const fit of fits) {
+    exact(fit, FIT_KEYS);
+    assert.deepEqual([Date.parse(fit.start_iso), Date.parse(fit.end_iso), fit.refine], [fall.start_ms, fall.end_ms, true], "exact endpoints");
+  }
+  assert.equal((await h.texts(".kpi-s"))[0], "Skipped fall, not counted");
+  assert.match((await h.texts(".kpi .v"))[0], /^0\.\d\dACH$/);
+  assert.match(await h.text("[data-key=notice]"), /^Skipped fall, not counted.*It is not counted in any result\.Done$/);
+  assert.doesNotMatch(await h.text("[data-key=decay-rooms]"), /Drop under|too short/);
+  assert.match(await h.text(".day[aria-pressed=true]"), /Small drop/, "the day keeps its own status");
+  await h.click("[data-act=done]");
+  await h.settle();
+  assert.equal((await h.texts(".kpi .v"))[0], "–");
+
+  // The outline itself is a target too.
+  const target = await page.eval(`(() => { const r = q(".skipped").getBoundingClientRect(); return { x: r.x + r.width / 2, y: r.y + r.height / 2 } })()`);
+  await page.mouse("mouseMoved", target.x, target.y, { button: "none" });
+  await page.mouse("mousePressed", target.x, target.y, { buttons: 1 });
+  await page.mouse("mouseReleased", target.x, target.y);
+  await page.until(`text(".kpi-s") === "Skipped fall, not counted"`, "the outline to open the fall");
+  await h.settle();
+});
+
+check("skipped: show last decay, then return to the last 24 hours", { scenario: "mixed" }, async (page, h) => {
+  await h.forget();
+  await h.click("[data-act=last]");
+  await h.settle();
+  const { view, selection, fitted } = await page.eval(PANEL);
+  assert.deepEqual(selection, LAST_DECAY);
+  assert.ok(view[0] < selection[0] && view[1] > selection[1] && view[1] - view[0] === DAY);
+  assert.equal(fitted, 5);
+  assert.match((await h.texts(".kpi-s"))[0], /^Median of 5 rooms, Jan 29$/);
+  assert.equal(await page.eval(`!!q("[data-key=notice]")`), false);
+  await h.click('[data-act=range][data-id="24h"]');
+  await h.settle();
+  const back = await page.eval(PANEL);
+  assert.deepEqual([back.view, back.selection], [[NOW - DAY, NOW], null]);
+  assert.match(await h.text("[data-key=notice]"), /No decay in the last 24 hours/);
+  assert.equal(await page.eval("harness.calls.length"), 0);
+});
+
+check("skipped: the compact week marks decays, reasons and missing readings", { scenario: "mixed" }, async (page, h) => {
+  const { rows } = await page.eval(PANEL);
+  assert.deepEqual(rows.map((r) => r.status), ["detected", "no_decay", "no_readings", "detected", "detected", "no_decay", "no_decay"]);
+  assert.deepEqual(await page.eval(`qa(".week .g").map((g) => g.className)`), rows.map((r) => `g ${r.status}`));
+  const words = [rows[0].room_median_ach.toFixed(2), "Occupied", "No readings", rows[3].room_median_ach.toFixed(2), rows[4].room_median_ach.toFixed(2), "Occupied", "Small drop"];
+  assert.deepEqual(await h.texts(".week .val, .week .why"), words);
+  const primary = await page.eval(`(() => { const s = (c) => getComputedStyle(q(".week .g." + c)); const probe = document.createElement("i"); probe.style.color = "var(--primary-color)"; document.body.append(probe);
+    return { filled: s("detected").backgroundColor, primary: getComputedStyle(probe).color, hollow: s("no_decay").backgroundColor } })()`);
+  assert.equal(primary.filled, primary.primary, "filled marks use the theme's primary colour");
+  assert.equal(primary.hollow, "rgba(0, 0, 0, 0)");
+  await h.click(".week .day:nth-child(2)");
+  await h.settle();
+  assert.match(await h.text("[data-key=notice]"), /^No decay on Mon, Jan 26CO₂ fell 294 ppm, 07:55 – 16:25, but a room was occupied\. Detection needs 2 h without people\./);
+  await h.click(".week .day:nth-child(3)");
+  await h.settle();
+  assert.match(await h.text("[data-key=notice]"), /^No decay on Tue, Jan 27Readings cover \d+% of this day\. At least 50% is needed\./);
+});
+
+check("days: the 7-day strip lines up with local midnights", { scenario: "mixed" }, async (page, h) => {
+  await h.forget();
+  await h.click('[data-act=range][data-id="7d"]');
+  await sleep(30);
+  await h.settle();
+  const [request, ...more] = await h.sent("get_series");
+  assert.equal(more.length, 0);
+  assert.ok(request.days.every((d) => isMidnight(d.start_ms)) && isMidnight(Date.parse(request.start_iso)));
+  const { view, rows, windows, selection } = await page.eval(PANEL);
+  assert.deepEqual(view, [MIDNIGHT - 6 * DAY, MIDNIGHT + DAY], "today keeps its full width");
+  assert.equal(rows.at(-1).end_ms, NOW);
+  assert.deepEqual(selection, LAST_DECAY, "the latest decay is selected");
+  // Every cell sits under its own part of the plot.
+  const { cells, plot } = await page.eval(`(() => { const r = q("#chart svg").getBoundingClientRect(), c = q("#chart clipPath rect"), x = r.x + +c.getAttribute("x"), w = +c.getAttribute("width");
+    return { plot: [x, w], cells: qa(".week .day").map((el) => { const b = el.getBoundingClientRect(); return [b.left, b.right] }) } })()`);
+  assert.equal(cells.length, 7);
+  cells.forEach(([left, right], i) => {
+    near(left, plot[0] + (i / 7) * plot[1], 5, `cell ${i} left`);
+    near(right, plot[0] + ((i + 1) / 7) * plot[1], 5, `cell ${i} right`);
+  });
+  assert.equal(await page.eval(`qa(".band.found").length`), windows.length - 1, "every other decay is shaded softly");
+  assert.equal(await page.eval(`qa(".win").length`), 1);
+  // Cells, tiles and the backend agree on every detected day, and none of them needs a request.
+  await h.forget();
+  for (const [i, row] of rows.entries()) {
+    if (!row.window) continue;
+    await h.click(`.week .day:nth-child(${i + 1})`);
+    await h.settle();
+    const value = row.room_median_ach.toFixed(2);
+    assert.equal(await h.text(".day[aria-pressed=true] .val"), value);
+    assert.equal((await h.texts(".kpi .v"))[0], `${value}ACH`);
+    assert.match(await h.text("[data-key=detail]"), new RegExp(`Jan ${25 + i}: ${value} ACH.*CO₂ fell \\d+ ppm.*Open in 24h$`));
+    assert.deepEqual((await page.eval(PANEL)).view, view, "choosing a day does not move the week");
+  }
+  assert.equal(await page.eval("harness.calls.length"), 0);
+  // The cell keeps the day's latest rate, but the detail follows the selected decay.
+  await page.eval(`(() => {
+    const p = harness.elements[0], row = p.activeDay(), w = row.window;
+    const first = { ...w, start_ms: row.start_ms + 36e5, end_ms: row.start_ms + 5 * 36e5,
+      duration_hours: 4, room_median_ach: 0.31,
+      room_fits: Object.fromEntries(Object.entries(w.room_fits).map(([id, fit]) => [id, fit && { ...fit, ach: 0.31 }])) };
+    p.decay.data.windows.splice(p.decay.data.windows.indexOf(p.detected), 0, first);
+    p._render();
+  })()`);
+  await h.click(".more-windows [data-act=window]");
+  await h.settle();
+  assert.match(await h.text("[data-key=detail] b"), /0\.31 ACH/);
+  assert.equal((await h.texts(".kpi .v"))[0], "0.31ACH");
+  assert.notEqual(await h.text(".day[aria-pressed=true] .val"), "0.31");
+});
+
+check("days: skipped days explain themselves and open in 24h", { scenario: "mixed" }, async (page, h) => {
+  await h.click('[data-act=range][data-id="7d"]');
+  await sleep(30);
+  await h.settle();
+  await h.forget();
+  await h.click(".week .day:nth-child(2)");
+  await h.settle();
+  assert.match(await h.text("[data-key=detail]"), /^Mon, Jan 26: No decay, occupiedCO₂ fell 294 ppm.*InspectOpen in 24h$/);
+  assert.match((await h.texts(".kpi-s"))[0], /^No decay on Jan 26$/);
+  assert.equal((await h.sent("fit_decay")).length, 0);
+  await h.click("[data-act=inspect]");
+  await h.settle();
+  const [fit] = await h.sent("fit_decay");
+  assert.deepEqual([fit.start_iso, fit.end_iso, fit.refine], ["2026-01-26T07:55:00.000Z", "2026-01-26T16:25:00.000Z", true]);
+  assert.match(await h.text("[data-key=detail]"), /Skipped fall, not counted/);
+  await h.click("[data-act=open-day]");
+  await h.settle();
+  const { view, selection } = await page.eval(PANEL);
+  assert.ok(view[1] - view[0] === DAY && view[0] < selection[0] && view[1] > selection[1]);
+  assert.equal(await page.eval(`q('[data-act=range][data-id="24h"]').getAttribute("aria-pressed")`), "true");
+  assert.match(await h.text("[data-key=notice]"), /Skipped fall, not counted/);
+  assert.match(await h.text(".day[aria-pressed=true]"), /Mon 26/);
+  assert.equal((await h.sent("get_series")).length, 0);
+});
+
+const openMonth = async (h) => {
+  await h.click('[data-act=range][data-id="30d"]');
+  await sleep(30);
+  await h.settle();
+};
+
+/** The sentence under a month, worked out here from the backend's rows. */
+function tallyOf(rows) {
+  const count = (test) => rows.filter(test).length;
+  return { found: count((r) => r.status === "detected"), missed: count((r) => r.status === "no_decay"), silent: count((r) => r.status === "no_readings") };
+}
+
+check("days: the month is a barcode with a tally of reasons", { scenario: "mixed" }, async (page, h) => {
+  await openMonth(h);
+  const { rows, view } = await page.eval(PANEL);
+  assert.deepEqual(view, [MIDNIGHT - 29 * DAY, MIDNIGHT + DAY]);
+  assert.deepEqual(await page.eval(`qa(".bars .cell").map((c) => c.classList[1])`), rows.map((r) => r.status));
+  assert.equal(rows.length, 30);
+  assert.equal(await page.eval(`!!q(".cal")`), false);
+  const { found, missed, silent } = tallyOf(rows);
+  const tally = await h.text("[data-key=tally]");
+  assert.ok(tally.startsWith(`${found} of 30 days had a clean decay`), tally);
+  assert.match(tally, new RegExp(`Median 0\\.\\d\\d ACH, range 0\\.\\d\\d–0\\.\\d\\d\\. No decay on ${missed} days: 5 occupied, 2 too short, 2 window open, 1 small drop\\. No readings on ${silent} days\\.$`));
+  await h.forget();
+  await h.click(".bars .cell:nth-child(6)"); // 7 January
+  assert.match(await h.text("[data-key=detail]"), /^Wed, Jan 7: No decay, too shortCO₂ fell 199 ppm in 1\.6 h, then rose again\. Detection needs 2 h\./);
+  await h.click(".bars .cell:nth-child(10)"); // 11 January
+  assert.match(await h.text("[data-key=detail]"), /^Sun, Jan 11: No decay, window openCO₂ fell 351 ppm.*a window or door was open/);
+  await h.click(".bars .cell:nth-child(12)"); // 13 January
+  assert.match(await h.text("[data-key=detail]"), /^Tue, Jan 13: No readingsReadings cover 0% of this day/);
+  await h.click(".bars .cell:nth-child(17)");
+  assert.match(await h.text("[data-key=detail]"), /^Sun, Jan 18: 0\.\d\d ACH/);
+  await h.click("[data-act=open-day]");
+  await h.settle();
+  assert.deepEqual((await page.eval(PANEL)).selection, [Date.UTC(2026, 0, 18, 8), Date.UTC(2026, 0, 18, 23, 25)]);
+  assert.equal(await page.eval("harness.calls.length"), 0);
+});
+
+check("days: the month is a tappable calendar on a phone", { scenario: "mixed", width: 360, height: 800, touch: true }, async (page, h) => {
+  await openMonth(h);
+  const boxes = await page.eval(`qa(".cal .day").map((el) => { const r = el.getBoundingClientRect(); return [Math.round(r.x), Math.round(r.y), r.width, r.height] })`);
+  assert.equal(boxes.length, 30);
+  assert.equal(new Set(boxes.map(([x]) => x)).size, 6, "six columns");
+  assert.equal(new Set(boxes.map(([, y]) => y)).size, 5, "five rows");
+  assert.ok(boxes.every(([, , w, h]) => w >= 44 && h >= 44), "comfortable touch targets");
+  assert.equal(await page.eval(`!!q(".bars")`), false);
+  assert.match(await h.text("[data-key=tally]"), /of 30 days had a clean decay/);
+  await h.click(".cal .day:nth-child(29)");
+  assert.match(await h.text("[data-key=detail]"), /^Fri, Jan 30: No decay, occupied/);
+  assert.deepEqual(await page.eval(CUT(".day, .detail, .foot, .txt")), []);
+  assert.ok((await page.eval("document.documentElement.scrollWidth")) <= 360);
+});
+
+check("days: long custom periods use the calendar", { scenario: "mixed" }, async (page, h) => {
+  await h.click('[data-act=range][data-id="custom"]');
+  await page.eval(`type('[data-field=custom][data-id="0"]', "2025-12-05", "change")`);
+  await page.until(`sent("get_series").some((m) => m.start_iso === "2025-12-05T00:00:00.000Z")`);
+  await h.settle();
+  const { rows } = await page.eval(PANEL);
+  assert.equal(rows.length, 58);
+  assert.equal(await page.eval(`qa(".cal.long .day").length`), 58);
+  assert.ok((await page.eval("document.documentElement.scrollWidth")) <= 1184);
+});
+
+check("days: an uncertain baseline is explained in place", { scenario: "mixed" }, async (page, h) => {
+  await openMonth(h);
+  await h.click(".bars .cell:nth-child(20)"); // 21 January
+  await h.settle();
+  const hint = await h.text("[data-key=doubt]");
+  assert.match(hint, /^Uncertain baseline in \d of 5 rooms[\w ]+: The .*With the baseline held at the outdoor level the rate is 0\.\d\d instead of 0\.\d\d ACH\.$/);
+  assert.ok(await page.eval(`q("[data-key=doubt]").offsetHeight > 30 && !q("[data-key=doubt]").title`), "visible, not a tooltip");
+  await h.click(".bars .cell:nth-child(7)"); // 8 January
+  await h.settle();
+  assert.equal(await page.eval(`!!q("[data-key=doubt]")`), false);
+});
+
+check("average: a neutral lane shows readings instead of decays", { scenario: "mixed" }, async (page, h) => {
+  await h.click('[data-act=mode][data-id="average"]');
+  await h.settle();
+  const request = (await h.sent("get_series")).at(-1);
+  assert.equal(request.include_decay, false);
+  const rows = await page.eval("harness.elements[0].average.data.daily_status");
+  assert.equal(rows.length, 30);
+  assert.ok(rows.every((r) => r.window === null && r.candidate === null && r.status !== "detected"), "the backend skipped detection");
+  const level = (pct) => (pct >= 75 ? "full" : pct >= 1 ? "part" : "gone");
+  assert.deepEqual(await page.eval(`qa(".cov > span").map((c) => c.className)`), rows.map((r) => level(r.coverage_pct)));
+  assert.ok(["full", "part", "gone"].every((name) => rows.some((r) => level(r.coverage_pct) === name)), "all three levels occur");
+  assert.match(await h.text("[data-key=readings]"), /^Readings per dayCompletePartialNone4 of 30 days have missing readings\. Average ACH uses every hour/);
+  assert.equal(await page.eval(`!!q(".g, .bars, .cal, .week, .win, .band.found, .skipped, [data-act=day]")`), false, "no decay marks");
+  const colors = await page.eval(`qa(".cov .full u, .cov .part u, .cov-key i").map((el) => getComputedStyle(el).backgroundColor)`);
+  const primary = await page.eval(`(() => { const probe = document.createElement("i"); probe.style.color = "var(--primary-color)"; document.body.append(probe); return getComputedStyle(probe).color })()`);
+  assert.ok(!colors.includes(primary), "the lane is not coloured like a decay");
+});
+
+check("panel: a dashboard link opens the week", { scenario: "mixed", query: "&range=7d" }, async (page, h) => {
+  const [request, ...more] = await h.sent("get_series");
+  assert.equal(more.length, 0, "the week is the first request");
+  assert.equal(Date.parse(request.start_iso), MIDNIGHT - 6 * DAY);
+  assert.equal(await page.eval(`q('[data-act=range][data-id="7d"]').getAttribute("aria-pressed")`), "true");
+  await h.click('[data-act=range][data-id="24h"]');
+  await h.settle();
+  // Home Assistant can move the same element. The old link must not override the later choice.
+  await page.eval(`(() => { const p = harness.elements[0]; p.remove(); document.body.append(p); })()`);
+  await sleep(50);
+  await h.settle();
+  assert.equal(await page.eval("harness.elements[0].decay.kind"), "24h");
+});
+
+check("performance: state updates and repaints do no extra work", { scenario: "mixed" }, async (page, h) => {
+  await h.forget();
+  const work = await page.eval(`(async () => {
+    const p = harness.elements[0], count = { boxes: 0, sizes: 0, renders: 0, attributes: 0, nodes: 0 };
+    const box = Element.prototype.getBoundingClientRect;
+    const size = Object.getOwnPropertyDescriptor(HTMLElement.prototype, "offsetWidth");
+    Element.prototype.getBoundingClientRect = function () { count.boxes++; return box.call(this) };
+    Object.defineProperty(HTMLElement.prototype, "offsetWidth", { ...size, get() { count.sizes++; return size.get.call(this) } });
+    const watch = new MutationObserver((list) => list.forEach((m) => count[m.type === "attributes" ? "attributes" : "nodes"]++));
+    watch.observe(p.shadowRoot, { subtree: true, childList: true, attributes: true, characterData: true });
+    const view = p._render; p._render = function () { count.renders++; return view.call(this) };
+    for (let i = 0; i < 200; i++) p.hass = harness.hass({ states: { i } });
+    await new Promise((r) => setTimeout(r, 60));
+    const updates = { ...count };
+    for (let i = 0; i < 5; i++) { p._render(); await new Promise((r) => setTimeout(r, 10)); }
+    watch.disconnect();
+    Element.prototype.getBoundingClientRect = box; Object.defineProperty(HTMLElement.prototype, "offsetWidth", size);
+    return { updates, repaints: count };
+  })()`);
+  assert.deepEqual(work.updates, { boxes: 0, sizes: 0, renders: 0, attributes: 0, nodes: 0 }, "state changes elsewhere in Home Assistant");
+  assert.deepEqual([work.repaints.boxes, work.repaints.sizes, work.repaints.nodes], [0, 0, 0], "an unchanged repaint neither measures nor rebuilds the page");
+  assert.equal(await page.eval("harness.calls.length"), 0);
+  const width = () => page.eval(`+q("#chart svg").getAttribute("width")`);
+  const before = await width();
+  await page.resize(1000, 800);
+  await page.until(`+q("#chart svg").getAttribute("width") < ${before}`, "the chart to follow its container");
+});
+
+check("dates: local days survive clock changes and short mornings", {}, async (page) => {
+  const result = await page.eval(`(async () => {
+    const { Formatter, localDays, clipDays, dailyMeans, decayAge } = await import("/co2_ach_monitor_static/helpers.js");
+    const fmt = new Formatter(harness.hass()), hour = 36e5;
+    const spans = (a, b) => localDays(fmt, a, b).map(([x, y]) => (y - x) / hour);
+    const spring = Date.UTC(2026, 2, 28), autumn = Date.UTC(2026, 9, 24) - hour;
+    // 24 October starts at 23:00 UTC while London is on summer time.
+    const steady = (from, hours) => Array.from({ length: hours * 4 + 1 }, (_, i) => [from + i * hour / 4, 700]);
+    const [short] = localDays(fmt, Date.UTC(2026, 2, 29), Date.UTC(2026, 2, 29, 23));
+    const mean = (hours, limit) => dailyMeans(steady(short[0], hours), [short], limit)[0][1];
+    const now = Date.UTC(2026, 2, 30, 12);
+    const chile = new Formatter(harness.hass({ locale: { time_zone: "server" }, config: { time_zone: "America/Santiago" } }));
+    const skippedMidnight = chile.dayStart(Date.UTC(2026, 8, 6, 12));
+    return {
+      chile: [chile.inputValue(skippedMidnight, "datetime-local"), (chile.dayStart(skippedMidnight, 1) - skippedMidnight) / hour],
+      springAge: decayAge(Date.UTC(2026, 2, 27, 23, 45), Date.UTC(2026, 2, 29, 23, 15), fmt).tier,
+      repeated: fmt.parseTime("01:15", Date.UTC(2026, 9, 25, 0, 45)),
+      spring: spans(spring, spring + 71 * hour), autumn: spans(autumn, autumn + 73 * hour),
+      clipped: clipDays([short], short[0], short[0] + 5 * hour).map(([a, b]) => (b - a) / hour),
+      half: mean(12), morning: mean(5, short[0] + 5 * hour),
+      ages: [0, 2, 3, 6, 7].map((n) => decayAge(fmt.dayStart(now, -n) + hour, now, fmt).tier),
+    };
+  })()`);
+  assert.deepEqual(result.spring, [24, 23, 24]);
+  assert.deepEqual(result.autumn, [24, 25, 24]);
+  assert.deepEqual(result.chile, ["2026-09-06T01:00", 23], "a skipped midnight advances to the next day");
+  assert.equal(result.springAge, "aging", "three calendar days can be under 48 hours");
+  assert.equal(result.repeated, Date.UTC(2026, 9, 25, 1, 15), "01:15 GMT follows 01:45 BST on the same date");
+  assert.deepEqual(result.clipped, [5]);
+  near(result.half, 700, 1e-6, "12 of 23 hours is more than half");
+  assert.equal(result.morning, null, "five hours are not a day, even when no more have passed");
+  assert.deepEqual(result.ages, ["fresh", "fresh", "aging", "aging", "stale"]);
 });
 
 /* ---------- Average ---------- */
@@ -252,8 +599,10 @@ check("average: tiles, sensitivity and production preview", {}, async (page, h) 
   await h.click('[data-act=mode][data-id="average"]');
   await h.settle();
   const request = (await h.sent("get_series")).at(-1);
-  exact(request, ["type", "entry_id", "start_iso", "end_iso"]);
-  near(Date.parse(request.end_iso) - Date.parse(request.start_iso), 30 * 24 * HOUR, 1, "period");
+  exact(request, [...SERIES_KEYS, "days", "include_decay"]);
+  assert.equal(request.include_decay, false);
+  assert.deepEqual([Date.parse(request.start_iso), Date.parse(request.end_iso)], [MIDNIGHT - 29 * DAY, NOW], "30 local days up to now");
+  assert.equal(request.days.length, 30);
   const a = await page.eval("harness.elements[0].average.data.average");
   assert.deepEqual((await h.texts(".kpi .v")).slice(0, 3), ["185m³", `${a.weighted_mean_co2_ppm.toFixed(0)}ppm`, `${a.ach.toFixed(2)}ACH`]);
   const bounds = (k) => [`${(a.production_ach_low * k).toFixed(2)} – ${(a.production_ach_high * k).toFixed(2)}`, `${(a.sensor_ach_low * k).toFixed(2)} – ${(a.sensor_ach_high * k).toFixed(2)}`];
@@ -495,8 +844,8 @@ check("outdoor level: sensor coverage and a baseline per day and spell", { scena
   await h.click('[data-act=mode][data-id="average"]');
   await h.settle();
   const request = (await h.sent("get_series")).at(-1);
-  exact(request, ["type", "entry_id", "start_iso", "end_iso", "subperiods"]);
-  assert.equal(request.subperiods.length, 31);
+  exact(request, [...SERIES_KEYS, "days", "include_decay", "subperiods"]);
+  assert.equal(request.subperiods.length, 30);
   assert.equal(request.subperiods[0].start_ms, Date.parse(request.start_iso));
   assert.equal(request.subperiods.at(-1).end_ms, Date.parse(request.end_iso));
   assert.match((await h.texts(".kpi-s"))[1], /^Weighted by room volume4\d\d ppm · Outdoor sensor/);
@@ -527,7 +876,7 @@ check("outdoor level: Open-Meteo model with a baseline per day and spell", { sce
   await h.click('[data-act=mode][data-id="average"]');
   await h.settle();
   assert.match((await h.texts(".kpi-s"))[1], label);
-  assert.equal((await h.sent("get_series")).at(-1).subperiods.length, 31);
+  assert.equal((await h.sent("get_series")).at(-1).subperiods.length, 30);
   const { days, sent, spells, whole } = await page.eval(`(() => { const d = harness.elements[0].average.data;
     return { days: d.days.map((x) => x.baseline), sent: d.subperiod_baselines.map((x) => x.baseline_ppm), spells: d.spells, whole: d.baseline_ppm } })()`);
   assert.deepEqual(days, sent);
@@ -623,7 +972,8 @@ for (const scenario of ["no-rooms", "no-entry"])
 
 check("state: no decay windows", { scenario: "no-decay" }, async (page, h) => {
   assert.equal((await h.texts(".kpi-s"))[0], "No decay in this window");
-  assert.match(await h.text(".chips, [data-key=chips]"), /No decay windows found in this period/);
+  assert.match(await h.text("[data-key=notice]"), /No decay in the last 24 hours.*hardly fell\. Detection needs 120 ppm/);
+  assert.equal(await page.eval(`!!q("[data-act=inspect]") || !!q("[data-act=last]") || !!q(".skipped")`), false);
   assert.equal((await h.sent("fit_decay")).length, 0);
   const now = Date.UTC(2026, 0, 31, 20);
   await page.drag(await h.at(now - 12 * HOUR), await h.at(now - 6 * HOUR));
@@ -671,9 +1021,11 @@ check("state: loading keeps the layout and failures can be retried", { query: "&
   await page.eval(`harness.delay = 0; harness.fail = { code: "unknown_error" }; harness.failOnly = "fit_decay"`);
   assert.equal((await h.sent("get_series")).at(-1).force_refresh, true);
   await h.forget();
-  await h.click("[data-act=chip][aria-pressed=true]");
-  assert.equal((await h.sent("fit_decay")).length, 0);
-  await h.click("[data-act=chip][aria-pressed=false]");
+  await h.click(".day[aria-pressed=true]");
+  await h.click(".day[aria-pressed=false]");
+  await h.settle();
+  assert.equal(await page.eval("harness.calls.length"), 0);
+  await h.click('[data-act=refine][data-id="house-room1"]');
   await page.until(`q("[role=alert]")`);
   await h.settle();
 });
@@ -693,7 +1045,23 @@ check("state: several buildings", { scenario: "buildings" }, async (page, h) => 
   await page.until(`qa("tbody tr").length === 1`);
   await h.settle();
   const calls = await page.eval("harness.calls.map((c) => c.message)");
-  assert.ok(calls.length >= 3 && calls.every((m) => m.entry_id === "annexe"));
+  assert.ok(calls.length === 2 && calls.every((m) => m.entry_id === "annexe"));
+  await page.eval(`(() => {
+    const card = harness.card = document.createElement("co2-ach-card");
+    card.setConfig({ entry_id: "annexe" });
+    card.hass = harness.hass();
+    document.body.append(card);
+  })()`);
+  await page.until('harness.card.shadowRoot.querySelector(".days") !== null');
+  assert.equal(await page.eval('harness.card.shadowRoot.querySelector(".foot a").search'), "?entry_id=annexe");
+  await page.eval(`(() => {
+    harness.card.shadowRoot.querySelector(".days").click();
+    const panel = harness.panel = document.createElement("co2-ach-panel");
+    panel.hass = harness.hass();
+    document.body.append(panel);
+  })()`);
+  await page.until("harness.panel.decay.data && !harness.panel.busy");
+  assert.deepEqual(await page.eval("[harness.panel.config.entry_id, harness.panel.decay.kind]"), ["annexe", "7d"]);
 });
 
 check("state: configured names and colours are never treated as markup", { scenario: "hostile" }, async (page, h) => {
@@ -770,11 +1138,10 @@ check("panel: focus and half-typed values survive updates", {}, async (page, h) 
 const card = (...configs) => `&element=card&configs=${encodeURIComponent(JSON.stringify(configs))}`;
 
 check("card: compact", { query: card({}), width: 420 }, async (page, h) => {
-  const fits = await h.sent("fit_decay");
-  fitRooms(fits, 0, 1, 2, 3, 4);
-  fits.forEach((fit) => exact(fit, FIT_KEYS));
-  exact((await h.sent("get_series"))[0], ["type", "entry_id", "start_iso", "end_iso"]);
-  assert.match(await h.text(".head"), /CO2 ACH MonitorFitted baseline \d+ ppm.*R² 0\.9\d\d/);
+  assert.equal((await h.sent("fit_decay")).length, 0);
+  exact((await h.sent("get_series"))[0], [...SERIES_KEYS, "days"]);
+  assert.match(await h.text(".head"), /CO2 ACH MonitorLast decay today.*R² 0\.9\d\d/);
+  assert.match(await h.text(".cap"), /^Living room, Sat \d\d:\d\d – \d\d:\d\d ?Baseline \d+ ppm(, uncertain)?$/);
   assert.match(await h.text(".m3"), /Decay0\.\d\dACHAverage\d\.\d\dACHVent\. heat loss\d+\.\dW\/K\d+ W at 23 K/);
   assert.equal(await page.eval(`q(".m3 div:last-child").title`), "Ventilation (air-change) heat loss only — excludes fabric heat loss");
   assert.ok(await page.eval(`!!q("#chart .fit") && !!q("#chart .line") && !q(".seg")`));
@@ -786,7 +1153,7 @@ check("card: compact", { query: card({}), width: 420 }, async (page, h) => {
 });
 
 check("card: expanded, mode switch and tooltip", { query: card({ layout: "expanded", title: "Air", design_delta_t: 10 }), width: 420 }, async (page, h) => {
-  assert.match(await h.text(".head"), /^AirDecay window/);
+  assert.match(await h.text(".head"), /^AirLast decay today/);
   assert.match(await h.text(".m3"), /W at 10 K/);
   const box = await page.eval(`(() => { const r = q("#chart svg").getBoundingClientRect(); return { x: r.x + r.width / 2, y: r.y + 60, height: r.height } })()`);
   assert.equal(box.height, 200);
@@ -802,7 +1169,7 @@ check("card: expanded, mode switch and tooltip", { query: card({ layout: "expand
 });
 
 check("card: states", { scenario: "no-decay", query: card({}, { layout: "expanded" }), width: 420 }, async (page, h) => {
-  assert.match(await h.text(".head"), /No decay window in the last 7 days/);
+  assert.match(await h.text(".head"), /No decay in the last 7 days/);
   assert.match(await h.text(".m3"), /Decay–.*from average/);
   await page.until(`qa("path.line", 1).length === 6`);
 });
@@ -814,6 +1181,72 @@ check("card: errors and invalid configuration", { query: card({ entry_id: "gone"
   assert.match(await h.text("[role=alert]"), /not found.*Retry/);
   const messages = await page.eval(`[{ layout: "huge" }, { mode: "x" }, { design_delta_t: -1 }, undefined].map((c) => { try { harness.elements[0].setConfig(c); return null } catch (e) { return e.message } })`);
   assert.ok(messages.every(Boolean), JSON.stringify(messages));
+});
+
+/** WCAG contrast of an element's text against the card behind it. */
+const CONTRAST = (selector) => `(() => {
+  const context = document.createElement("canvas").getContext("2d", { willReadFrequently: true });
+  const light = (color) => { context.fillStyle = color; context.fillRect(0, 0, 1, 1);
+    const [r, g, b] = [...context.getImageData(0, 0, 1, 1).data].map((v) => ((v /= 255) <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4));
+    return 0.2126 * r + 0.7152 * g + 0.0722 * b; };
+  const probe = document.createElement("i"); probe.style.color = "var(--card-background-color)"; document.body.append(probe);
+  const pair = [light(getComputedStyle(probe).color), light(getComputedStyle(q(${JSON.stringify(selector)})).color)].sort((a, b) => b - a);
+  return (pair[0] + 0.05) / (pair[1] + 0.05); })()`;
+
+for (const [scenario, tier, sub, dots, why] of [
+  ["mixed", "fresh", "Last decay 2 days ago", "detected no_decay no_readings detected detected no_decay no_decay", null],
+  ["aging", "aging", "Last decay 4 days ago", "detected detected detected no_decay no_decay no_decay no_decay", null],
+  ["stale", "stale", "Last decay 9 days ago", "no_decay no_decay no_decay no_decay no_decay no_decay no_decay", /^Occupied, Sat\. CO₂ fell \d+ ppm, .*Detection needs 2 h without people\.$/],
+  ["no-decay", "stale", "No decay in the last 7 days", "no_decay no_decay no_decay no_decay no_decay no_decay no_decay", /^Small drop, Sat\. CO₂ hardly fell\. Detection needs 120 ppm\.$/],
+])
+  for (const theme of ["light", "dark"])
+    check(`card: freshness and recent days (${scenario}, ${theme})`, { scenario, query: card({}) + (theme === "dark" ? "&dark=1" : ""), width: 360 }, async (page, h) => {
+      assert.equal(await h.text(".sub"), sub);
+      assert.ok(await page.eval(`q(".age").dataset.tier === "${tier}"`));
+      const contrast = await page.eval(CONTRAST(".age"));
+      assert.ok(contrast >= 4.5, `subtitle contrast ${contrast.toFixed(2)}`);
+      const quiet = await page.eval(`getComputedStyle(q(".age")).color === getComputedStyle(q(".m3 .sec")).color`);
+      assert.equal(quiet, tier === "fresh", "only an old decay is coloured");
+      assert.deepEqual(await page.eval(`qa(".dots .g").map((g) => g.classList[1])`), dots.split(" "));
+      assert.match(await h.text(".days"), new RegExp(`^Decay on ${dots.split(" ").filter((d) => d === "detected").length} of 7 days`));
+      if (why) assert.match(await h.text(".why"), why);
+      else assert.equal(await page.eval(`!!q(".why")`), false);
+      assert.equal((await h.sent("fit_decay")).length, 0);
+      assert.deepEqual(await page.eval(CUT(".m3 > div, .days, .cap, .why, .head > div")), []);
+      assert.equal(await page.eval(`q(".m3 div:last-child span").offsetHeight`), 16);
+      await h.click("[data-key=days]");
+      await page.until("harness.events.length");
+      assert.equal(await page.eval("location.pathname + location.search"), "/co2-ach-monitor?range=7d");
+    });
+
+check("card: cards and the panel share one read", { scenario: "mixed", query: card({}, { layout: "expanded" }), width: 1184 }, async (page, h) => {
+  assert.equal((await h.sent("get_config")).length, 1);
+  assert.equal((await h.sent("get_series")).length, 1);
+  await page.eval(`(() => { const p = document.createElement("co2-ach-panel"); p.hass = harness.hass(); document.body.append(p); harness.panel = p; })()`);
+  await page.until(`harness.panel.decay.data && !harness.panel.busy`);
+  assert.equal(await page.eval("harness.calls.length"), 2, "the panel reuses what the cards loaded");
+  await page.eval("harness.panel._refresh(true)");
+  const calls = await page.eval("harness.calls.slice(2).map((c) => c.message)");
+  assert.deepEqual(calls.map((c) => c.type), ["co2_ach_monitor/get_config", "co2_ach_monitor/get_series"]);
+  assert.equal(calls[1].force_refresh, true, "a manual refresh bypasses the shared read");
+});
+
+check("card: state updates do not reload or repaint", { scenario: "mixed", query: card({}), width: 420 }, async (page, h) => {
+  await h.forget();
+  const work = await page.eval(`(async () => {
+    const el = harness.elements[0], count = { loads: 0, changes: 0 };
+    const load = el._load; el._load = function (...a) { count.loads++; return load.apply(this, a) };
+    const watch = new MutationObserver((list) => (count.changes += list.length));
+    watch.observe(el, { attributes: true }); watch.observe(el.shadowRoot, { subtree: true, childList: true, attributes: true });
+    for (let i = 0; i < 200; i++) el.hass = harness.hass({ states: { i } });
+    await new Promise((r) => setTimeout(r, 60));
+    return count; })()`);
+  assert.deepEqual(work, { loads: 0, changes: 0 });
+  assert.equal(await page.eval("harness.calls.length"), 0);
+  // Midnight moves with the time zone, so the days have to be read again.
+  await page.eval(`(() => { harness.locale = { ...harness.locale, time_zone: "server" }; harness.elements[0].hass = harness.hass({ config: { time_zone: "Asia/Tokyo" } }); })()`);
+  await page.until(`sent("get_series").length`, "a reload for the new time zone");
+  assert.equal((await h.sent("get_series"))[0].days.at(-1).start_ms, Date.UTC(2026, 0, 31, 15), "midnight in Tokyo");
 });
 
 check("editor: builds a configuration without YAML", { scenario: "buildings", query: "&element=editor&configs=" + encodeURIComponent('[{"layout":"compact","mode":"decay"}]') }, async (page, h) => {
@@ -858,7 +1291,7 @@ for (const theme of ["light", "dark"])
         await shot(mode);
       }
     });
-    check(`screens: cards ${device} ${theme}`, { scenario: "demo", width, height: 480, query: query + card({}, { layout: "expanded" }, { layout: "expanded", mode: "average" }) }, async (page, h, shot) => {
+    check(`screens: cards ${device} ${theme}`, { scenario: "mixed", width, height: 480, query: query + card({}, { layout: "expanded" }, { layout: "expanded", mode: "average" }) }, async (page, h, shot) => {
       await page.until(`harness.elements.every((_, i) => q("#chart svg", i))`);
       assert.ok((await page.eval("document.documentElement.scrollWidth")) <= width);
       assert.deepEqual(await page.eval(CUT(".m3 > div")), []);
@@ -867,15 +1300,152 @@ for (const theme of ["light", "dark"])
       await shot("cards");
     });
   }
+for (const theme of ["light", "dark"])
+  for (const [device, width] of [["desktop", 1184], ["mobile", 390], ["narrow", 360]]) {
+    const query = theme === "dark" ? "&dark=1" : "";
+    check(`screens: days ${device} ${theme}`, { scenario: "mixed", width, height: 800, query }, async (page, h, shot) => {
+      const look = async (name) => {
+        await sleep(30);
+        await h.settle();
+        await page.mouse("mouseMoved", 1, 1, { button: "none" });
+        assert.ok((await page.eval("document.documentElement.scrollWidth")) <= width, `${name} does not overflow`);
+        assert.deepEqual(await page.eval(CUT(".kpi, .kpi-h, .card-h, .foot, .detail, .txt, .day, .lane, .lane-h, .strip, .notice")), [], `${name} fits its boxes`);
+        const words = await page.eval("root().querySelector('.root').textContent");
+        assert.doesNotMatch(words, /NaN|undefined|null|\[object/);
+        assert.doesNotMatch(words, /(?<!ventilation |vent\. |house |occupants & )heat loss/i);
+        assert.doesNotMatch(await page.eval(`root().querySelector(".root").innerHTML`), /NaN|undefined|="null"/);
+        await shot(name);
+      };
+      await look("24h");
+      await h.click("[data-act=inspect]");
+      await look("inspect");
+      await h.click("[data-act=done]");
+      await h.click('[data-act=range][data-id="7d"]');
+      await look("7d");
+      await h.click('[data-act=range][data-id="30d"]');
+      await sleep(30);
+      await h.settle();
+      await h.click("[data-act=day]:nth-child(20)");
+      await look("30d");
+      await h.click('[data-act=mode][data-id="average"]');
+      await look("average");
+      await h.click('[data-act=mode][data-id="occupants"]');
+      await look("occupants");
+    });
+    check(`screens: recent cards ${device} ${theme}`, { scenario: "stale", width, height: 480, query: query + card({}, { layout: "expanded" }) }, async (page, h, shot) => {
+      await page.until(`harness.elements.every((_, i) => q("#chart svg", i))`);
+      assert.ok((await page.eval("document.documentElement.scrollWidth")) <= width);
+      assert.deepEqual(await page.eval(CUT(".m3 > div, .days, .cap, .why, .head > div")), []);
+      assert.ok(await page.eval(`harness.elements.every((_, i) => q(".m3 div:last-child span", i).offsetHeight === 16)`));
+      assert.doesNotMatch(await page.eval("harness.elements.map((e) => e.shadowRoot.querySelector('ha-card').innerHTML).join()"), /NaN|undefined|="null"/);
+      await shot("cards");
+    });
+  }
 check("screens: editor and long averages", { scenario: "fortnight", query: card({ layout: "expanded", mode: "average" }), width: 420 }, async (page, h, shot) => {
   assert.match(await h.text(".head"), /Last 14 days, daily mean/);
   await shot("card");
 });
 
+/* ---------- Extra households ---------- */
+
+/** Extends server.py with days that do not qualify, so the real analysis produces every skip reason. */
+const HOUSEHOLDS = String.raw`
+import sys
+
+sys.path.insert(0, sys.argv[1])
+import server
+
+HOURS = server.HISTORY_DAYS * 24
+LAST = server.HISTORY_DAYS  # Day index of 31 January. Day 0 is the first, partial one.
+# Day of January: what kept that day from having a clean decay. Every other day has one.
+MIXED = {4: "home", 7: "short", 10: "home", 11: "airing", 16: "short", 17: "home", 18: "trip",
+         24: "airing", 26: "home", 30: "leaving", 31: "trip"}
+OUTAGES = ((12, 14, 14, 9), (26, 20, 27, 15))  # From day and hour, to day and hour.
+
+
+def household(plan):
+    """Mass balance as in server.py, with people, an occupancy sensor and a window per day."""
+    data = {k: v for k, v in server.HISTORY.items() if not k.startswith("sensor.room")}
+    levels = [600.0] * len(server.ROOMS)
+    traces = [[] for _ in levels]
+    gates = {"sensor.presence": [], "sensor.opening": []}
+    first = server.NOW.hour
+    for n in range(int(HOURS / server.STEP) + 1):
+        t = n * server.STEP
+        day, hour = int((first + t) // 24), (first + t) % 24
+        kind = plan.get(day - LAST + 31)
+        away = 8 <= hour < 16.5
+        if kind == "home":
+            away = False
+        elif kind == "short":
+            away = 8 <= hour < 9.75
+        elif kind == "leaving":
+            away = hour >= 18
+        elif kind == "trip":
+            away = hour < 15 if day == LAST else hour >= 8 or plan.get(day - LAST + 30) == "trip"
+        opened = (kind == "airing" and 8 <= hour < 15) or (kind == "leaving" and 18 <= hour < 19.25)
+        wind = server._wind(day, hour)
+        for i, (_, _, offset, sources) in enumerate(server.ROOMS):
+            rate = (0.26 + 0.05 * wind + 0.02 * i) * (2.2 if opened else 1)
+            source = 0 if away else sum(ppm for a, b, ppm in sources if a <= hour < b)
+            if not away and 8 <= hour < 16.5:
+                source = 45 if kind in ("home", "leaving") else 130
+            levels[i] += (source - rate * (levels[i] - 420 - offset)) * server.STEP
+            ripple = 3 * server.math.sin(n * 1.7 + i) + 2 * server.math.sin(n * 0.61 + 2 * i)
+            traces[i].append((t, round(levels[i] + ripple, 1)))
+        # The presence sensor notices a return a quarter of an hour late.
+        late = kind == "short" and 9.75 <= hour < 10
+        gates["sensor.presence"].append((t, "off" if away or late else "on"))
+        gates["sensor.opening"].append((t, "on" if opened else "off"))
+    for name, points in gates.items():
+        data[name] = [p for i, p in enumerate(points) if not i or p[1] != points[i - 1][1]]
+    for i, trace in enumerate(traces):
+        if plan is MIXED:
+            for a, b, c, d in OUTAGES:
+                ago = [(31 - x) * 24 + server.NOW.hour - y for x, y in ((a, b), (c, d))]
+                trace = server._hole(trace, *ago)
+        data[f"sensor.room{i}_co2"] = trace
+    return data
+
+
+def quiet(last):
+    """Somebody stays home every day after the last decay."""
+    return dict.fromkeys(range(last + 1, 32), "home")
+
+
+PLANS = {"mixed": (MIXED, 7), "aging": (quiet(27), 7), "stale": (quiet(22), 14)}
+DATA = {}
+original = server._session
+
+
+def session(scenario):
+    if scenario not in PLANS:
+        return original(scenario)
+    plan, days = PLANS[scenario]
+    state = original("demo")
+    house = state.hass.data[server.const.DOMAIN]["entries"]["house"]
+    if scenario not in DATA:
+        DATA[scenario] = household(plan)
+    house.scenario, house.data = scenario, DATA[scenario]
+    house.config["averaging_days"] = days
+    house.config["rooms"][0]["occupancy_entity"] = "sensor.presence"
+    house.config["rooms"][1]["window_entity"] = "sensor.opening"
+    return state
+
+
+server._session = session
+
+if __name__ == "__main__":
+    server.Handler.extensions_map[".js"] = "text/javascript"
+    http = server.Server(("127.0.0.1", 0), server.Handler)
+    print(http.server_address[1], flush=True)
+    http.serve_forever()
+`;
+
 /* ---------- Runner ---------- */
 
 const python = process.env.PYTHON || "python3";
-const server = spawn(python, [join(import.meta.dirname, "server.py")], { stdio: ["ignore", "pipe", "inherit"] });
+const server = spawn(python, ["-c", HOUSEHOLDS, import.meta.dirname], { stdio: ["ignore", "pipe", "inherit"] });
 const lines = createInterface({ input: server.stdout });
 const port = await new Promise((resolve, reject) => {
   lines.once("line", resolve);
@@ -900,7 +1470,8 @@ async function runOne({ name, options, run }, index) {
       if (!shots) return;
       for (const [weight, data] of fonts)
         await page.eval(`(async () => { const f = new FontFace("Roboto", "url(data:font/woff2;base64,${data})", { weight: "${weight}" }); document.fonts.add(await f.load()); })()`);
-      if (fonts.length) await sleep(100);
+      await page.eval("scrollTo(0, 0)"); // The header is sticky.
+      await sleep(100);
       await page.screenshot(join(shots, `${name}-${label}.png`.replace(/[^\w.-]+/g, "-")), scale);
     });
     const rejected = await page.eval(`harness.calls.filter((c) => c.error?.code === "invalid_format").map((c) => JSON.stringify(c))`);

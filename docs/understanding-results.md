@@ -68,6 +68,30 @@ The factor 0.336 is the heat needed to warm one cubic metre of air by 1 K, in wa
 
 Suppose the survey gives **3,000 W of fabric loss** at 23 K. Using the Average row, the whole house loses about **3,000 W + 830 W = 3,830 W** at 23 K. If the survey total already includes ventilation, compare its allowance with the 830 W before making any adjustment. Adding 830 W to that total would count ventilation twice.
 
+## How often to expect a decay
+
+Not every day has a usable decay, and it does not need to. A decay needs the home to be empty, closed and well above the outdoor level for at least two hours. A family that is out on weekdays may see four or five a week. Someone who works from home may see one or none.
+
+A few good decays in similar weather tell you more than many poor ones. The [marks in the Decay view](user-guide.md#what-the-marks-mean) keep three cases apart:
+
+- **Decay:** a fall passed every limit and counts towards `Decay ACH`.
+- **No decay:** there were readings, but no fall met the limits. [The reason](user-guide.md#days-without-a-decay) tells you which one was missed.
+- **No readings** means the building has readings for less than half the day and no detected decay. Check the sensors and Recorder history.
+
+A skipped fall is not a rate of zero. It means that this fall cannot support a reliable number. **Inspect** shows what the curve would have been, but the result stays out of every sensor.
+
+Average ACH is different. It uses every hour with readings, so days without a decay count as well.
+
+### Uncertain baseline
+
+The fitted curve has two unknowns: the rate and the level it approaches. When CO₂ falls only part of the way, or starts close to the outdoor level, different pairs match the readings almost equally well. The panel flags a fit when any of these is true:
+
+- The baseline stopped at the limit of the values it may take.
+- The baseline is more than 80 ppm away from the outdoor level.
+- Holding the baseline at the outdoor level changes the rate by more than 40% and R² hardly changes.
+
+The [notice](user-guide.md#uncertain-baseline) gives both rates when both are available. Treat them as a rough range, and prefer decays without the notice.
+
 ## Decay or average?
 
 | | Decay | Average |

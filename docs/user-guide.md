@@ -39,7 +39,9 @@ Open **CO2 ACH Monitor** in the sidebar.
 | --- | --- |
 | **Decay**, **Average**, **Occupants & Heat Loss** | Switch between the three views. |
 | ‹ and › | Move to the earlier or later period. |
-| **24h**, **7d**, **30d**, **Custom** | Set the length of the period. Custom shows two date fields. |
+| **24h** | The last 24 hours up to now. |
+| **7d**, **30d** | Whole days from midnight, including today so far. |
+| **Custom** | Two date fields for any period. |
 | Refresh | Loads the latest readings into the panel. |
 | Cogwheel | Opens the integration page, where you select **Configure**. Administrators only. |
 | Building list | Appears when you have more than one building. |
@@ -54,9 +56,34 @@ Colours, dark mode, number format, time format and time zone follow your Home As
 
 Use this view to measure how fast CO₂ falls after people leave.
 
-<picture><source media="(prefers-color-scheme: dark)" srcset="screenshots/panel-decay-desktop-dark.png"><img alt="Decay view with tiles, CO₂ chart, detected windows and a table of rooms" src="screenshots/panel-decay-desktop-light.png"></picture>
+<picture><source media="(prefers-color-scheme: dark)" srcset="screenshots/panel-decay-desktop-dark.png"><img alt="Decay view over seven days, with a cell for each day under the chart: three days with a decay, three without and one without readings" src="screenshots/panel-decay-desktop-light.png"></picture>
 
-The panel opens with the latest detected window already fitted.
+The panel opens on the last 24 hours. If they contain a decay, it is already selected and fitted. If not, the panel [tells you why](#days-without-a-decay) and stays where it is.
+
+### What the marks mean
+
+| Mark | Meaning |
+| --- | --- |
+| ● Filled, in your theme's main colour | **Decay.** A clean decay was found that day. |
+| ○ Hollow | **No decay.** There were readings, but no fall met the limits. The reason is shown. |
+| – Dash | **No readings.** Readings cover less than half of the day. |
+
+A decay counts on the day it **ends**. A fall ending exactly at midnight counts towards the day that just finished. The day shows the median ACH across all rooms with usable fits. Hiding rooms changes the tile only. If a day has several decays, the mark shows the latest and buttons let you choose another.
+
+| Range | What you see |
+| --- | --- |
+| **24h** | The chart, and a strip with the last 7 days below it. Select a day to go there. |
+| **7d** | A cell under each day of the chart. Every decay is shaded and the selected one is brighter. |
+| **30d** | One bar per day under the chart, or a calendar on a phone. A summary counts the days with a decay and the reasons for the others. |
+| **Custom** | The same as 7d or 30d. Periods over 45 days use the calendar. |
+
+In 7d, 30d and Custom, select a day to read its times, or the reason it has no decay. **Open in 24h** shows that day up close.
+
+<picture><source media="(prefers-color-scheme: dark)" srcset="screenshots/panel-month-desktop-dark.png"><img alt="Decay view over 30 days, with one bar per day and a summary: 18 of 30 days had a clean decay" src="screenshots/panel-month-desktop-light.png"></picture>
+
+On a phone the same month is a calendar:
+
+<picture><source media="(prefers-color-scheme: dark)" srcset="screenshots/panel-month-mobile-dark.png"><img alt="Decay view over 30 days on a phone, with a calendar of day cells" src="screenshots/panel-month-mobile-light.png" width="260"></picture>
 
 ### Tiles
 
@@ -93,17 +120,40 @@ When model values are used, the data credit appears at the bottom of the view.
 
 A gap in a line means that readings are missing. Gaps are never filled in.
 
-### Detected decay windows
+### Days without a decay
 
-Each button shows a date, ACH and mean wind speed, such as `Jan 31 · 0.53 ACH · 3 m/s`. Select one to open that window and fit every room.
+A missing decay is normal. People stay at home, windows are open, or the wind is too gentle. Nothing is wrong with your sensors.
 
-These are whole-building values from the volume-weighted average of all rooms. They can differ slightly from the median in the tile.
+<picture><source media="(prefers-color-scheme: dark)" srcset="screenshots/panel-skipped-desktop-dark.png"><img alt="The last 24 hours without a decay: a dashed outline marks the skipped fall, and a notice gives the reason with Inspect and Show last decay buttons" src="screenshots/panel-skipped-desktop-light.png"></picture>
+
+In the 24h view, dashed outlines mark up to three falls that were skipped. The notice below the chart says why the largest one did not count, next to the limit from your [Advanced settings](setup.md#advanced).
+
+- **Inspect** fits a curve to that fall anyway. You can also select its outline. The result is labelled **Skipped fall, not counted** and never changes your sensors or the day's mark.
+- **Show last decay** goes to the most recent decay before this period. It appears when there is one in the loaded history, which is 7 to 30 days depending on your **Averaging period**.
+
+| Reason | What happened |
+| --- | --- |
+| **Small drop** | CO₂ fell less than **Minimum CO₂ drop**, or hardly fell at all. |
+| **Too short** | The fall was large enough but ended before **Minimum decay duration**. |
+| **Poor fit** | The fall did not follow a decay curve closely enough for **Minimum fit quality**. |
+| **Rate out of range** | The curve gave an implausible rate, below 0.05 or above 10 ACH. |
+| **Occupied** | An occupancy sensor was on during the fall, or never off for long enough. |
+| **Window open** | A window or door sensor was on during the fall, or never off for long enough. |
+| **Sensor missing** | An occupancy, window or door sensor had no usable history. |
+| **Sensor gap** | CO₂ readings stopped during the fall. |
+| **No readings** | CO₂ readings cover less than half of the day. |
+
+**Ended later** means that a fall began on this day and counts on the day it ended. See [No decay windows found](setup.md#no-decay-windows-found) for what to change.
+
+### Uncertain baseline
+
+**Uncertain baseline** appears when the curve could reasonably level off somewhere else, which would change the rate. The notice compares the shown rate with the rate for a baseline held at the outdoor level, such as `0.28 instead of 0.75 ACH`. If the two are far apart, trust that decay less. This often happens when CO₂ starts low or the fall is short. It is advice only and does not change the result.
 
 ### Decay by room and Refine
 
 Select a row to show its curve on the chart.
 
-When you drag or type a window, the panel runs a quick fit that keeps the baseline at the outdoor level. If that does not work, it tries a free baseline once. **Refine** always searches for the baseline that matches the readings best. Use it when the curve levels off above the outdoor level or R² is low. Detected windows are already refined.
+When you drag or type a window, the panel runs a quick fit that keeps the baseline at the outdoor level. If that does not work, it tries a free baseline once. **Refine** always searches for the baseline that matches the readings best. Use it when the curve levels off above the outdoor level or R² is low. Detected windows are already refined, so opening one is immediate.
 
 Check the fitted baseline after refining. If it is far above the outdoor level, CO₂ was probably still entering the room, and the rate is less reliable.
 
@@ -154,6 +204,10 @@ This card needs a wind sensor. It compares the calmest and windiest groups of co
 The scatter chart shows one dot per day. A clear upward slope means that wind drives much of your air leakage. Mean CO₂ also depends on who was at home, so a holiday can look like a windy day.
 
 From 14 days upward, the main chart shows daily means.
+
+### Readings per day
+
+The grey bars under the chart show how complete each day is: **Complete** (75% or more), **Partial** or **None**. Average ACH needs readings, not decays, so this view has no decay marks. Missing days are left out of the mean and never filled in.
 
 ## Occupants & Heat Loss
 
@@ -209,8 +263,18 @@ Edit a dashboard, choose **Add card** and search for **CO2 ACH Monitor**. The ca
 
 | Layout | Shows |
 | --- | --- |
-| **Compact** | Decay and Average ACH, ventilation heat loss, fit quality and a small decay curve. |
+| **Compact** | Decay and Average ACH, ventilation heat loss, fit quality, a small decay curve with its baseline, and the last 7 days. |
 | **Expanded, with chart** | The same figures with a larger chart and a switch between Decay and Average. |
+
+**The line under the title** says how old the latest decay is:
+
+| Age | Appearance |
+| --- | --- |
+| Up to 2 days | Normal text |
+| 3 to 6 days | Amber text |
+| 7 days or more, or none | Amber text, with the reason for the latest day without one |
+
+**The row of marks** shows the last 7 days with the [same marks as the panel](#what-the-marks-mean), or fewer days if your **Averaging period** is shorter. Select it to open the 7d view. **Baseline … uncertain** means that at least half of the rooms have an [uncertain baseline](#uncertain-baseline).
 
 **Vent. heat loss** shows ventilation heat loss in W/K and watts at the design ΔT. In the [worked example](understanding-results.md#a-worked-example), **830 W at 23 K** covers only the heat needed to warm incoming air. It excludes fabric heat loss.
 
@@ -266,6 +330,8 @@ Useful attributes. Analysis sensors are all sensors above except `sensor.home_ou
 | `effective_volume_m3`, `building_volume_m3`, `room_volume_total_m3` | All analysis sensors | The volume used, your whole-home setting and the sum of the rooms |
 | `partial_coverage_warning` | All analysis sensors | `true` when one small room may be standing in for a whole home |
 | `window_count`, `latest_window` | Decay sensors | The number of detected windows and details of the latest one |
+| `last_decay_end` | Decay sensors | When the latest decay ended, as a UTC time |
+| `last_skip_reason` | Decay sensors | Why the latest UTC day has no decay, or empty if it has one. Possible codes are `small_drop`, `too_short`, `poor_fit`, `rate_out_of_range`, `occupied`, `window_open`, `sensor_missing`, `gap` or `no_data` |
 | `production_ach_low`, `production_ach_high` | Average sensors | The range from your production estimates |
 | `sensor_ach_low`, `sensor_ach_high` | Average sensors | The range from sensor uncertainty |
 | `ach_low`, `ach_high` | Average sensors | Both uncertainties combined |

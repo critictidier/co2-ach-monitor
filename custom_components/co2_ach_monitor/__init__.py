@@ -1,9 +1,9 @@
 """Home Assistant entry points. Pure calculation modules can be imported offline."""
 
+import asyncio
 import json
 from importlib import import_module
 from pathlib import Path
-from urllib.parse import urlencode
 
 from .const import DOMAIN, PANEL_PATH, STATIC_PATH
 
@@ -33,9 +33,8 @@ def _load_runtime():
 def _frontend_urls():
     """Build URLs once so the last unload removes the exact module registered at setup."""
     version = json.loads((FRONTEND.parent / "manifest.json").read_text())["version"]
-    query = urlencode({"v": version})
     return {
-        name: f"{STATIC_PATH}/{name}.js?{query}"
+        name: f"{STATIC_PATH}/{version}/{name}.js"
         for name in (PANEL, CARD)
         if (FRONTEND / f"{name}.js").is_file()
     }
@@ -54,8 +53,9 @@ async def async_setup(hass, config):
     hass.data[DOMAIN] = {"entries": entries, "assets": assets}
     api.register_commands(hass)
     if assets:
+        path = next(iter(assets.values())).rsplit("/", 1)[0]
         await hass.http.async_register_static_paths(
-            [StaticPathConfig(STATIC_PATH, str(FRONTEND), False)]
+            [StaticPathConfig(path, str(FRONTEND), cache_headers=True)]
         )
 
     async def service(call):
@@ -88,12 +88,37 @@ async def async_setup(hass, config):
 async def async_setup_entry(hass, entry):
     """Start the coordinator, entities and shared sidebar panel."""
     from homeassistant.components import frontend, panel_custom
+    from homeassistant.components.recorder import get_instance
+    from homeassistant.const import EVENT_HOMEASSISTANT_STARTED
+    from homeassistant.exceptions import ConfigEntryNotReady
     from homeassistant.helpers import entity_registry as er
 
     from .coordinator import AnalysisCoordinator
 
+    try:
+        ready = await asyncio.shield(get_instance(hass).async_db_ready)
+    except (KeyError, RuntimeError, TimeoutError, OSError) as err:
+        raise ConfigEntryNotReady("Recorder is not ready") from err
+    if not ready:
+        raise ConfigEntryNotReady("Recorder is not ready")
+
     coordinator = AnalysisCoordinator(hass, entry)
-    await coordinator.async_config_entry_first_refresh()
+    if hass.is_running:
+        await coordinator.async_config_entry_first_refresh()
+    else:
+
+        async def started(_event):
+            nonlocal unsubscribe
+            unsubscribe = None  # HA removes a one-shot listener before calling it.
+            await coordinator.async_refresh()
+
+        def cancel_pending():
+            if unsubscribe is not None:
+                unsubscribe()
+
+        unsubscribe = hass.bus.async_listen_once(EVENT_HOMEASSISTANT_STARTED, started)
+        entry.async_on_unload(cancel_pending)
+
     entry.runtime_data = coordinator
     # Only remove obsolete entities belonging to this entry.
     registry = er.async_get(hass)
@@ -134,10 +159,13 @@ async def async_unload_entry(hass, entry):
     """Retain shared frontend resources until the last entry unloads."""
     from homeassistant.components import frontend
 
+    from .repairs import clear_issues
+
     if not await hass.config_entries.async_unload_platforms(entry, PLATFORMS):
         return False
     state = hass.data[DOMAIN]
-    state["entries"].pop(entry.entry_id, None)
+    coordinator = state["entries"].pop(entry.entry_id)
+    clear_issues(hass, entry, coordinator.source_entities)
     if not state["entries"]:
         if PANEL in state["assets"]:
             frontend.async_remove_panel(hass, PANEL_PATH)

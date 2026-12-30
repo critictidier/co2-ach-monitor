@@ -1,14 +1,18 @@
-<img src="https://github.com/critictidier/co2-ach-monitor/blob/main/assets/icon.svg?raw=true&v=0.2.1" width="64" height="64" alt="CO2 ACH Monitor icon">
+<img src="https://github.com/critictidier/co2-ach-monitor/blob/main/assets/icon.svg?raw=true&v=0.4.0" width="64" height="64" alt="CO2 ACH Monitor icon">
 
 # CO2 ACH Monitor for Home Assistant
+
+[![HACS Default](https://img.shields.io/badge/HACS-Default-41BDF5.svg)](https://github.com/hacs/default) [![GitHub Release](https://img.shields.io/github/v/release/critictidier/co2-ach-monitor)](https://github.com/critictidier/co2-ach-monitor/releases) [![License: GPL-3.0](https://img.shields.io/badge/License-GPL--3.0-blue.svg)](LICENSE)
 
 Find out how fast air leaks through your home, and what heating that incoming air costs, using the CO₂ sensors you already have.
 
 The integration reads your sensor history, measures **air changes per hour (ACH)** and converts them to **ventilation heat loss in watts**. It is based on the [OpenEnergyMonitor CO₂ air-change-rate methodology](https://docs.openenergymonitor.org/heatpumps/measuring_ach_with_co2.html). Runs locally by default in Home Assistant (with optional opt-in [Open-Meteo outdoor CO₂](docs/setup.md#open-meteo-air-quality)).
 
-<picture><source media="(prefers-color-scheme: dark)" srcset="https://github.com/critictidier/co2-ach-monitor/blob/main/docs/screenshots/panel-decay-desktop-dark.png?raw=true"><img alt="CO2 ACH Monitor showing CO₂ falling in six rooms after everyone leaves, with an air change rate of 0.49 ACH and ventilation heat loss of 30.5 W/K" src="https://github.com/critictidier/co2-ach-monitor/blob/main/docs/screenshots/panel-decay-desktop-light.png?raw=true"></picture>
+<picture><source media="(prefers-color-scheme: dark)" srcset="https://github.com/critictidier/co2-ach-monitor/blob/main/docs/screenshots/panel-decay-desktop-dark.png?raw=true"><img alt="CO2 ACH Monitor showing a week of CO₂ readings in six rooms, a mark for each day with or without a decay, an air change rate of 0.48 ACH and ventilation heat loss of 29.6 W/K" src="https://github.com/critictidier/co2-ach-monitor/blob/main/docs/screenshots/panel-decay-desktop-light.png?raw=true"></picture>
 
 *Screenshots show the shipped interface with simulated readings.*
+
+**New in v0.4.0:** every day shows whether a clean decay was found, and if not, [why](docs/user-guide.md#days-without-a-decay). The dashboard card shows how old the latest decay is.
 
 ## Why measure ACH and ventilation heat loss?
 
@@ -63,17 +67,24 @@ Researchers at the [Technical University of Denmark (DTU)](https://www.dtu.dk/en
 
 You need Home Assistant 2025.12 or newer and at least one indoor CO₂ sensor that reports in ppm.
 
-### Home Assistant Marketplace (2026.11+) or HACS
+### Home Assistant Marketplace / HACS
 
-1. Open **Settings → Marketplace** (Home Assistant 2026.11+) or **HACS** (earlier versions).
-2. Search for **CO2 ACH Monitor** in the default catalog. If it is not listed yet, choose **Custom repositories** from the ⋮ menu and add `https://github.com/critictidier/co2-ach-monitor` with the type **Integration**.
-3. Open **CO2 ACH Monitor**, choose **Download** (or **Install**), and restart Home Assistant if prompted.
+**CO2 ACH Monitor** is listed in the default catalog (Home Assistant Marketplace and HACS):
+
+[![Open your Home Assistant instance and open a repository inside the Home Assistant Community Store.](https://my.home-assistant.io/badges/hacs_repository.svg)](https://my.home-assistant.io/redirect/hacs_repository/?owner=critictidier&repository=co2-ach-monitor&category=integration)
+
+1. Open **Settings → Marketplace** (or **HACS → Integrations** on older Home Assistant versions).
+2. Search for **CO2 ACH Monitor**.
+3. Click **Download**, then restart Home Assistant.
 
 New releases appear automatically under **Settings → System → Updates**.
 
-### Manual
+<details>
+<summary>Manual installation</summary>
 
-Copy `custom_components/co2_ach_monitor` into the `custom_components` folder of your Home Assistant configuration, then restart. Repeat this for each new version.
+Copy `custom_components/co2_ach_monitor` into the `custom_components` folder of your Home Assistant configuration, then restart Home Assistant. Repeat this for each new version.
+
+</details>
 
 ## 5-minute quick start
 
@@ -92,13 +103,13 @@ The first decay result needs a period when CO₂ falls for at least two hours, s
 
 **Average & Wind:** long-term rate with its uncertainty, and calm days against windy days.
 
-<picture><source media="(prefers-color-scheme: dark)" srcset="https://github.com/critictidier/co2-ach-monitor/blob/main/docs/screenshots/panel-average-desktop-dark.png?raw=true"><img alt="Average view with volume, mean CO₂, sensitivity ranges and the calm and windy comparison" src="https://github.com/critictidier/co2-ach-monitor/blob/main/docs/screenshots/panel-average-desktop-light.png?raw=true"></picture>
+<picture><source media="(prefers-color-scheme: dark)" srcset="https://github.com/critictidier/co2-ach-monitor/blob/main/docs/screenshots/panel-average-desktop-dark.png?raw=true"><img alt="Average view with volume, mean CO₂, sensitivity ranges, readings per day and the calm and windy comparison" src="https://github.com/critictidier/co2-ach-monitor/blob/main/docs/screenshots/panel-average-desktop-light.png?raw=true"></picture>
 
 **Occupants & Heat Loss:** estimate exhaled CO₂ from a daily schedule and compare ventilation heat loss across scenarios.
 
 <picture><source media="(prefers-color-scheme: dark)" srcset="https://github.com/critictidier/co2-ach-monitor/blob/main/docs/screenshots/panel-occupants-desktop-dark.png?raw=true"><img alt="Occupant schedule for two people and the ventilation heat loss table" src="https://github.com/critictidier/co2-ach-monitor/blob/main/docs/screenshots/panel-occupants-desktop-light.png?raw=true"></picture>
 
-**Dashboard Cards:** compact, expanded decay and expanded average layouts.
+**Dashboard Cards:** compact, expanded decay and expanded average layouts, with the last 7 days at a glance.
 
 <picture><source media="(prefers-color-scheme: dark)" srcset="https://github.com/critictidier/co2-ach-monitor/blob/main/docs/screenshots/cards-desktop-dark.png?raw=true"><img alt="Three dashboard card layouts side by side" src="https://github.com/critictidier/co2-ach-monitor/blob/main/docs/screenshots/cards-desktop-light.png?raw=true"></picture>
 

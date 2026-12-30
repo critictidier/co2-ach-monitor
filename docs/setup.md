@@ -75,7 +75,7 @@ This option is off unless you select it. It is the only one that sends data outs
 - **Account:** none, and no API key. The free service is for [non-commercial use](https://open-meteo.com/en/terms), which includes home automation at home.
 - **Refresh:** results are kept in memory for 1 hour.
 - **History:** the last 90 days are available straight away. Earlier dates use the fallback.
-- **Offline:** the integration uses your fallback value and tries again later. The panel then shows `Open-Meteo unavailable`.
+- **Offline** — If a request fails, the integration can reuse matching hours fetched in the last 24 hours. It uses the fallback if those hours cover less than 25% of the period.
 - **Extra entity:** `sensor.<building>_outdoor_co2` shows the latest modelled value. It exists only while this option is selected.
 
 If the form asks for a location, set it under **Settings → System → General**.
@@ -237,13 +237,25 @@ A template sensor with the correct unit and device class solves most cases.
 
 Detection needs CO₂ to fall by at least 120 ppm over at least 2 hours, on a smooth curve, with every configured occupancy and window sensor clear.
 
-1. **Try a longer range.** Choose **30d** in the Decay view.
-2. **Look at the chart.** If CO₂ falls but nothing is detected, drag across the fall. The room table then states the reason, such as `Drop under 120 ppm` or `Rising, room occupied`.
+1. **Read the reason.** Choose **30d** in the Decay view. The summary counts the reasons, and selecting a day shows its details:
+
+   | Reason | What to try |
+   | --- | --- |
+   | **Small drop** | Normal for an airy home or a quiet day. See step 5. |
+   | **Too short** | Wait for a longer absence, or lower **Minimum decay duration** slightly. |
+   | **Poor fit** | People or doors changed the curve. Choose a calmer period and check that the sensor updates often. |
+   | **Rate out of range** | Check the sensor. A jump in its readings can look like a very fast fall. |
+   | **Occupied** | Check that the occupancy sensor turns off when the home is empty. |
+   | **Window open** | Close the window, or check that its sensor reports closed. |
+   | **Sensor missing** | An occupancy, window or door sensor is unavailable, new or excluded from Recorder. |
+   | **Sensor gap**, **No readings** | Check the CO₂ sensor's power and connection. |
+
+2. **Inspect the fall.** In the 24h view, choose **Inspect** to see its curve. You can also drag across any fall on the chart. The room table then says what is wrong, such as `Drop under 120 ppm` or `Rising, room occupied`.
 3. **Check occupancy and window sensors.** A sensor that is always on, unavailable or excluded from Recorder blocks detection. These sensors also have no history beyond Recorder's retention, which is 10 days by default.
 4. **Check for different patterns.** With several rooms, the building trace may stay flat while people move from one room to another. A single room can still be fitted by hand.
 5. **Relax the limits last.** Lower **Minimum CO₂ drop** to about 80 ppm for a well-ventilated home. Results from small drops are less certain.
 
-`Decay ACH` shows **Unknown** until its averaging period contains at least one detected window.
+`Decay ACH` shows **Unknown** until its averaging period contains at least one detected window. Its `last_decay_end` and `last_skip_reason` attributes show when the latest decay ended and why the latest UTC day has none. The panel groups days in your selected time zone.
 
 ### Average ACH is unexpectedly high
 
@@ -272,7 +284,22 @@ Mean CO₂ must be above the outdoor level, and every room needs at least some r
 
 ### The panel and the entities show different numbers
 
-They use different periods. Entities use the **Averaging period**, 7 days by default. The Average view opens at 30 days. Entities update every 15 minutes, or when you run `co2_ach_monitor.refresh_analysis`.
+They use different periods. Entities and the dashboard card use the **Averaging period**, 7 days by default, counted back from now. The Average view opens at 30 days, and its 7d and 30d ranges start at midnight. Entities update every 15 minutes, or when you run `co2_ach_monitor.refresh_analysis`.
+
+### Home Assistant shows a repair
+
+Look under **Settings → System → Repairs**. The integration reports two problems there:
+
+| Repair | What to do |
+| --- | --- |
+| **A configured source is missing** | The entity was renamed or removed. Restore it, or choose another one under **Configure**. A missing occupancy or window sensor stops decay detection. |
+| **A configured source uses an unsupported unit** | Correct the unit of the entity, or choose another one. CO₂ must be in ppm. |
+
+The repair disappears once the source works again. A sensor that is only offline for a while does not cause one.
+
+### Report a problem
+
+On the integration page, open the ⋮ menu next to your building and choose **Download diagnostics**. The file contains your settings, the health of each source, the number of detected and skipped days, and the time and result of the latest decay. Entity IDs, names, people, schedules, your location and sensor history are left out. Check the file before you share it.
 
 ### The panel looks old after an update
 

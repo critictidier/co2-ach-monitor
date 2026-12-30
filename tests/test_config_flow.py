@@ -365,3 +365,25 @@ def test_legacy_small_room_remains_editable(flow):
     form = asyncio.run(options.async_step_edit_room({"room_id": "one"}))
     assert options.suggestions["volume_m3"] == 0.05
     assert form["data_schema"].schema["volume_m3"].config["min"] == 0.05
+
+
+def test_ppm_sensor_device_class_and_integer_days(flow):
+    setup = flow.ConfigFlow()
+    setup.hass.states.async_all = lambda domain: [
+        SimpleNamespace(
+            entity_id=f"sensor.test{i}",
+            attributes={"device_class": kind, "unit_of_measurement": "ppm"},
+        )
+        for i, kind in enumerate(
+            (None, "carbon_dioxide", "carbon_monoxide", "volatile_organic_compounds", "tds")
+        )
+    ]
+    assert flow._co2_entity(setup.hass, current="sensor.test2").config["include_entities"] == [
+        "sensor.test0",
+        "sensor.test1",
+    ]
+    asyncio.run(setup.async_step_user())
+    values = setup.suggestions
+    values["advanced"]["averaging_days"] = 7.0
+    asyncio.run(setup.async_step_user(values))
+    assert type(setup.pending["averaging_days"]) is int

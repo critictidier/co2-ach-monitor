@@ -28,7 +28,7 @@ def test_registered_modules_define_their_element(name):
 def test_registered_urls_use_manifest_version():
     version = json.loads((FRONTEND.parent / "manifest.json").read_text())["version"]
     assert _frontend_urls() == {
-        name: f"{STATIC_PATH}/{name}.js?v={version}" for name in (CARD, PANEL)
+        name: f"{STATIC_PATH}/{version}/{name}.js" for name in (CARD, PANEL)
     }
 
 

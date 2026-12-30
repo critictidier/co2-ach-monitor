@@ -45,6 +45,8 @@ async def analyze_range(coordinator, request, fit=False):
         fit=request if fit else None,
         subperiods=request.get("subperiods"),
         force_refresh=request.get("force_refresh", False),
+        days=request.get("days"),
+        include_decay=request.get("include_decay", True),
     )
 
 
@@ -126,15 +128,17 @@ async def handle_command(hass, connection, msg):
 
 def register_commands(hass):
     """Use HA's schema and async dispatch decorators for all four commands."""
+    periods = vol.All(
+        [{vol.Required("start_ms"): int, vol.Required("end_ms"): int}], vol.Length(max=400)
+    )
     schemas = {
         "get_config": {},
         "get_series": {
             vol.Optional("start_iso"): str,
             vol.Optional("end_iso"): str,
-            vol.Optional("subperiods"): vol.All(
-                [{vol.Required("start_ms"): int, vol.Required("end_ms"): int}],
-                vol.Length(max=400),
-            ),
+            vol.Optional("subperiods"): periods,
+            vol.Optional("days"): periods,
+            vol.Optional("include_decay", default=True): bool,
             vol.Optional("force_refresh", default=False): bool,
         },
         "fit_decay": FIT_FIELDS,
